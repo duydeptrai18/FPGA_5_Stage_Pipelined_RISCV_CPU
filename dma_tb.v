@@ -322,42 +322,42 @@ task request_and_check;
 								check_counter_beat(j+1);	
 								check_dma_memory_write_ready(1'b1);								
 
-							end
-								@(posedge clock);
-								#1;
-								$display("Memory is ready to accept write data");
-								memory_dma_valid = 1'd0;
-								memory_dma_write_ready=1'b1;	
-								check_dma_state(WAIT_MEMORY_WRITE);
-								check_dma_memory_request_valid(1'd0);
-								check_dma_memory_request(WRITE);
-								check_dma_memory_start_address(test_cpu_destination_start_address);
-								check_dma_memory_beat_count(test_cpu_beat_count);
-								check_dma_memory_write_data(j+1);
-								check_dma_memory_write_data_valid(1'd1);
-								check_dma_cpu_command_ready(1'd0);
-								check_dma_memory_read_data_ready(1'd0);
-								check_counter_beat(j+1);	
-								check_dma_memory_write_ready(1'b1);		
-								
-								@(posedge clock);
-								#1;	
-								$display("Memory accepts write data");
-								memory_dma_write_ready=1'b0;
-								
-								
-								$display("dma in WAIT_MEMORY_WRITE just finishing write this cycle");
-								check_dma_state(WAIT_MEMORY_WRITE);
-								check_dma_memory_request_valid(1'd0);
-								check_dma_memory_request(WRITE);
-								check_dma_memory_start_address(test_cpu_destination_start_address);
-								check_dma_memory_beat_count(test_cpu_beat_count);
-								check_dma_memory_write_data(j+1);
-								check_dma_memory_write_data_valid(1'd0);
-								check_dma_cpu_command_ready(1'd0);
-								check_dma_memory_read_data_ready(1'd0);
-								check_counter_beat(j+1);	
-								check_dma_memory_write_ready(1'b1);
+								end
+							@(posedge clock);
+							#1;
+							$display("Memory is ready to accept write data");
+							memory_dma_valid = 1'd0;
+							memory_dma_write_ready=1'b1;	
+							check_dma_state(WAIT_MEMORY_WRITE);
+							check_dma_memory_request_valid(1'd0);
+							check_dma_memory_request(WRITE);
+							check_dma_memory_start_address(test_cpu_destination_start_address);
+							check_dma_memory_beat_count(test_cpu_beat_count);
+							check_dma_memory_write_data(j+1);
+							check_dma_memory_write_data_valid(1'd1);
+							check_dma_cpu_command_ready(1'd0);
+							check_dma_memory_read_data_ready(1'd0);
+							check_counter_beat(j+1);	
+							check_dma_memory_write_ready(1'b1);		
+							
+							@(posedge clock);
+							#1;	
+							$display("Memory accepts write data");
+							memory_dma_write_ready=1'b0;
+							
+							
+							$display("dma in WAIT_MEMORY_WRITE just finishing write this cycle");
+							check_dma_state(WAIT_MEMORY_WRITE);
+							check_dma_memory_request_valid(1'd0);
+							check_dma_memory_request(WRITE);
+							check_dma_memory_start_address(test_cpu_destination_start_address);
+							check_dma_memory_beat_count(test_cpu_beat_count);
+							check_dma_memory_write_data(j+1);
+							check_dma_memory_write_data_valid(1'd0);
+							check_dma_cpu_command_ready(1'd0);
+							check_dma_memory_read_data_ready(1'd0);
+							check_counter_beat(j+1);	
+							check_dma_memory_write_ready(1'b1);
 							end
 							
 							else if(j == test_cpu_beat_count - 1) begin//after last beat

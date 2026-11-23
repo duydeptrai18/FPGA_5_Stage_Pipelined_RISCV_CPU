@@ -119,3 +119,20 @@ task check_counter;
         end
     end
 endtask
+
+task check_slow_dma_memory_memory;
+    input [9:0] address;
+    input [31:0] expected;
+    reg [31:0] actual;
+    begin
+        actual = slow_dma_data_memory_dut.memory[address[9:2]];
+
+        if (actual !== expected) begin
+            errors = errors + 1;
+            $display("FAIL %m: memory at 0x%03h expected 0x%08h, got 0x%08h",
+                     address, expected, actual);
+        end else begin
+            $display("PASS %m: memory at 0x%03h = 0x%08h", address, actual);
+        end
+    end
+endtask
