@@ -1,30 +1,71 @@
+//have to finish in process write burst before can receive another one
 module dma(
     input clock,
     input reset_n,
 
     // From CPU
-    input cpu_request_valid,
-    input [9:0] cpu_source_start_address,
-    input [9:0] cpu_destination_start_address,
-    input [3:0] cpu_beat_count, // CPU must request at least one beat
+    input cpu_cmd_valid,
+    input [9:0] cpu_cmd_src_addr,
+    input [9:0] cpu_cmd_dst_addr,
+    input [3:0] cpu_cmd_beat_count, 
 
     // From memory
-    input [31:0] memory_dma_read_data,
-    input memory_dma_ready,
-    input memory_dma_valid,
-    input memory_dma_write_ready,
+	 //aw
+	 input m_axi_awready,
+	 
+	 //ar
+	 input m_axi_arready,
+	 
+	 //w
+	 input m_axi_wready,
+	  
+	 
+	 
+	 //b
+	 input m_axi_bvalid,
+	 input m_axi_bresp,
+	 input m_axi_bid,
+
+	 //r
+	 input m_axi_rvalid,
+	 input [31:0] m_axi_rdata,
+	 input m_axi_rresp,
+	 input m_axi_rlast,
+	 input m_axi_rid,	 
+
+
 
     // To memory
-    output reg dma_memory_request_valid,
-    output reg [1:0] dma_memory_request,
-    output reg [9:0] dma_memory_start_address,
-    output reg [3:0] dma_memory_beat_count,
-    output reg [31:0] dma_memory_write_data,
-    output reg dma_memory_write_data_valid,
-    output reg dma_memory_write_ready, // Ready to accept write completion
-
+	 //aw
+    output reg m_axi_awvalid,
+    output reg [9:0] m_axi_awaddr,
+    output reg [3:0] m_axi_awlen, //number of beat - 1
+    output reg [1:0] m_axi_awsize, //bytes ber beat as power of 2, 2 means 4 bytes
+    output reg [1:0] m_axi_awburst, //fixed or incr or wrap
+    output reg [1:0] m_axi_awid, 
+	 output reg [2:0] m_axi_awprot,
+	 
+	 //ar
+    output reg m_axi_arvalid,
+    output reg [9:0] m_axi_araddr,
+    output reg [3:0] m_axi_arlen, //number of beat - 1
+    output reg [1:0] m_axi_arsize, //bytes ber beat as power of 2, 2 means 4 bytes
+    output reg [1:0] m_axi_arburst, //fixed or incr or wrap
+    output reg [1:0] m_axi_arid, 
+	 output reg [2:0] m_axi_arprot,
+	 
+	 //w
+	 output m_axi_wvalid,
+	 output [31:0] m_axi_wdata,
+	 output m_axi_wstrb,
+	 output w
+	 //b
+	 input m_axi_bready,
+	 //r
+	 input m_axi_rready,
+	 
     // To CPU and memory
-    output reg dma_cpu_command_ready,
+    output reg cpu_cmd_ready,
     output reg dma_memory_read_data_ready
 );
 
