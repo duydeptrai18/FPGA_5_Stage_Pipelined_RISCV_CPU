@@ -6,6 +6,7 @@
 
 # Verilog source and testbenches.
 !/*.v
+!/*.sv
 !/*.vh
 
 # Test programs and simulation scripts.
