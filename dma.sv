@@ -2,9 +2,18 @@ module dma #(
     parameter  int ADDR_WIDTH      = 32,
     parameter  int DATA_WIDTH      = 32,
     parameter  int ID_WIDTH        = 3,
-    parameter  int MAX_OUTSTANDING = 5,
+    parameter  int MAX_OUTSTANDING_PER_LANE = 1,
     parameter  int FIFO_DEPTH      = 16,
-    localparam int WSTRB_WIDTH     = DATA_WIDTH / 8
+	
+	 localparam int MAX_SIZE = $log2(DATA_WIDTH/8),
+    localparam int OUTSTANDING_WIDTH = $clog2(MAX_OUTSTANDING_PER_LANE+1),
+    localparam int WSTRB_WIDTH     = DATA_WIDTH / 8,
+    localparam int FIFO_RRDATA_EXIST 	   = FIFO_DEPTH > 0,
+    localparam int REQUEST_FIFO_WIDTH   = $bits(request_t),
+	 
+	 localparam logic [1:0] BURST_FIXED = 2'b00,
+	 localparam logic [1:0] BURST_INCR  = 2'b01,
+	 localparam logic [1:0] BURST_WRAP  = 2'b10
 )(
     // Clock and reset
     input  logic                   clock,
@@ -59,14 +68,41 @@ module dma #(
     input  logic [ID_WIDTH-1:0]    m_axi_rid
 );
 
+typedef Enum logic [2:0]{
+	IDLE,
+
+} dma_state_t
+
+dma_state_t dma_state;	 
+logic [(OUTSTANDING_WIDTH-1):0] write_outs_counter, read_outs_counter;
+wire write_lane_full = (write_outs_counter == MAX_OUTSTANDING_PER_LANE);
+wire read_lane_full  = (read_outs_counter == MAX_OUTSTANDING_PER_LANE);
+
+assign cpu_cmd_ready = !read_lane_full;
+
+logic fifo_write_rrdata_enable, fifo_read_rrdata_enable;
+logic [DATA_WIDTH-1:0] fifo_rrdata_in, fifo_rrdata_out;
+logic fifo_rrdata_full,fifo_rrdata_empty;
 generate
-	if(FIFO_DEPTH > 0) begin: gen_fifo
-		logic[DATA_WIDTH-1:0] fifo_mem [0:FIFO_DEPTH-1];
-	
+	if(FIFO_EXIST) begin: gen_fifo
+fifo #(
+		.FIFO_DEPTH(FIFO_DEPTH),
+		.FIFO_DATA_SIZE(DATA_WIDTH)
+) fifo_rrdata_unit(
+            	.clock(clock),
+            	.reset_n(reset_n),
+            	.write_enable(fifo_write_rrdata_enable),
+            	.read_enable(fifo_read_rrdata_enable),
+            	.write_data(fifo_rrdata_in),
+            	.read_data(fifo_rrdata_out),
+            	.fifo_full(fifo_rrdata_full),
+            	.fifo_empty(fifo_rrdata_empty)
+);
 
 	end
 
 endgenerate
+
 
 initial begin : check_parameters
         bit invalid_param;
@@ -93,8 +129,8 @@ initial begin : check_parameters
             invalid_param = 1'b1;
         end
 
-        if (MAX_OUTSTANDING < 0) begin
-            $error("Invalid MAX_OUTSTANDING: %0d", MAX_OUTSTANDING);
+        if (MAX_OUTSTANDING_PER_LANE <= 0) begin
+            $error("Invalid MAX_OUTSTANDING: %0d", MAX_OUTSTANDING_PER_LANE);
             invalid_param = 1'b1;
         end
 
@@ -107,11 +143,138 @@ initial begin : check_parameters
             $fatal(1, "Invalid DMA parameters");
 end
 
+typedef struct packed {
+     logic [ADDR_WIDTH-1:0]  addr,
+     logic [7:0]             len,        
+     logic [2:0]             size,       
+     logic [1:0]             burst,     
+     logic [ID_WIDTH-1:0]    id,
+     logic [2:0]             prot,
+} request_t
+
+wire fifo_write_arrequest_enable = cpu_cmd_valid && cpu_cmd_ready;
+wire fifo_read_arrequest_enable;
+logic fifo_arrequest_full, fifo_arrequest_empty;
+request_t fifo_arrequest_out;
+wire request_t fifo_arrequest_in = '{ 
+	addr: , len: , size: , burst: , id: , prot: 
+};
+fifo #(
+	.FIFO_DEPTH(MAX_OUTSTANDING_PER_LANE),
+	.FIFO_DATA_SIZE(REQUEST_FIFO_WIDTH)
+)fifo_arrequest_unit(
+				.clock(clock),
+				.reset_n(reset_n),
+				.write_enable(fifo_write_arrequest_enable),
+				.read_enable(fifo_read_arrequest_enable),
+				.write_data(fifo_arrequest_in),
+				.read_data(fifo_arrequest_out),
+				.fifo_full(fifo_arrequest_full),
+				.fifo_empty(fifo_arrequest_empty)
+);
+
+logic fifo_write_awrequest_enable,fifo_read_awrequest_enable;
+logic fifo_awrequest_full, fifo_awrequest_empty;	
+wire request_t fifo_awrequest_in= '{ 
+	addr: , len: , size: , burst: , id: , prot: 
+}; 
+request_t fifo_awrequest_out;
+fifo #(
+	.FIFO_DEPTH(MAX_OUTSTANDING_PER_LANE),
+	.FIFO_DATA_SIZE(REQUEST_FIFO_WIDTH)
+)fifo_awrequest_unit(
+				.clock(clock),
+				.reset_n(reset_n),
+				.write_enable(fifo_write_awrequest_enable),
+				.read_enable(fifo_read_awrequest_enable),
+				.write_data(fifo_awrequest_in),
+				.read_data(fifo_awrequest_out),
+				.fifo_full(fifo_awrequest_full),
+				.fifo_empty(fifo_awrequest_empty)
+);
+ 
+
+
+
+
+always_ff @(posedge clock or negedge reset_n) begin
+    if (!reset_n) begin
+
+		// CPU command
+		cpu_cmd_ready <= 1'b1;
+
+		// AXI write address (AW)
+		m_axi_awvalid <= '0;
+		m_axi_awaddr  <= '0;
+		m_axi_awlen   <= '0;
+		m_axi_awsize  <= '0;
+		m_axi_awburst <= '0;
+		m_axi_awid    <= '0;
+		m_axi_awprot  <= 3'b010;
+
+		// AXI read address (AR)
+		m_axi_arvalid <= '0;
+		m_axi_araddr  <= '0;
+		m_axi_arlen   <= '0;
+		m_axi_arsize  <= '0;
+		m_axi_arburst <= '0;
+		m_axi_arid    <= '0;
+		m_axi_arprot  <= 3'b010;
+
+		// AXI write data (W)
+		m_axi_wvalid  <= '0;
+		m_axi_wdata   <= '0;
+		m_axi_wstrb   <= '0;
+		m_axi_wlast   <= '0;
+
+		// AXI write response (B) and read data (R)
+		m_axi_bready  <= 1'b1;
+		m_axi_rready  <= 1'b1;
+
+		dma_state<=IDLE;
+
+    end
+
+//only turn off cpu read when read lane is full
+//when fifo data is full, 
+	 else begin
+
+		case(dma_state):
+
+		IDLE: begin
+			if(cpu_cmd_valid && cpu_cmd_ready) begin //when cpu request comes, request read and write at the same time, if it goes in this block it means read lane is still available
+				m_axi_arvalid<=1'b1;
+				m_axi_araddr <= cpu_cmd_src_addr;
+				m_axi_arlen<= cpu_cmd_beat_count-1'b1; //assume cpu_cmd_beat_count >=1
+				m_axi_arsize<=MAX_SIZE;
+				
+				
+
+
+			end
+
+		end
+		
+		REQUEST: begin
+		
+		
+		
+		
+		
+		end
+
+
+
+
+
+
+	end
+
+
+
+
+end	 
 	 
 	 
 	 
-	 
-	 
-	 
-	 
-endmodule
+endmodule. saved
