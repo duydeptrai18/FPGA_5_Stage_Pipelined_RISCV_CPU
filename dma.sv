@@ -14,6 +14,8 @@ module dma #(
 	 localparam logic [1:0] BURST_FIXED = 2'b00,
 	 localparam logic [1:0] BURST_INCR  = 2'b01,
 	 localparam logic [1:0] BURST_WRAP  = 2'b10
+     localparam int MAX_BURST_WIDTH = $clog2($floor(LAST_ADDRESS/4096) - $floor(BASE_ADDRESS/4096) + 1)
+
 )(
     // Clock and reset
     input  logic                   clock,
@@ -67,13 +69,13 @@ module dma #(
     input  logic                   m_axi_rlast,
     input  logic [ID_WIDTH-1:0]    m_axi_rid
 );
-
+//IDLE: state where read or write lane doesn't have any pending requests.
 typedef Enum logic [2:0]{
 	IDLE,
-
+    PUSH_RESERVED_REQUEST,
 } dma_state_t
 
-dma_state_t dma_state;	 
+dma_state_t dma_read_state, dma_write_state; 
 logic [(OUTSTANDING_WIDTH-1):0] write_outs_counter, read_outs_counter;
 wire write_lane_full = (write_outs_counter == MAX_OUTSTANDING_PER_LANE);
 wire read_lane_full  = (read_outs_counter == MAX_OUTSTANDING_PER_LANE);
@@ -193,9 +195,39 @@ fifo #(
 				.fifo_empty(fifo_awrequest_empty)
 );
  
+logic [(MAX_BURST_WIDTH-1):0] num_burst_request;
+logic [ADDR_WIDTH:0] end_addr;
+logic request_out_of_range;
+logic exceed_max_burst;
+logic [3:0] src_addr_block_position;
+always_comb begin
+	end_addr = {1'b0,cpu_cmd_src_addr}+{1'b0,cpu_cmd_byte_count};
+	request_out_of_range = cpu_cmd_src_addr < BASE_ADDRESS || cpu_cmd_src_addr > LAST_ADDRESS || end_addr >LAST_ADDRESS;
+	src_addr_block_position= $floor(cpu_cmd_src_addr/4096); //block 0 means from byte 0 to byte 4095.
+	num_burst_request=$floor((cpu_cmd_src_addr+cpu_cmd_byte_count)/4096) - $floor(cpu_cmd_src_addr/4096) + 1;
+	exceed_max_burst = num_burst_request>MAX_OUTSTANDING_PER_LANE;
+	
 
+end
 
-
+always_comb begin
+				if(request_out_of_range) begin
+					if(FIFO_EXIST && fifo_error_empty) begin
+						if(cpu_cmd_valid) begin
+							fifo_error_enable <= 1'b1;
+							
+						end
+						else begin
+							fifo_error_enable <= 1'b0;
+							cpu_cmd_valid<=1'b1;
+							cpu_cmd_resp <= ERROR;
+						end
+					end 
+					else begin
+						fifo_error_enable <= 1'b1;
+					end
+				end 
+end
 
 always_ff @(posedge clock or negedge reset_n) begin
     if (!reset_n) begin
@@ -239,27 +271,56 @@ always_ff @(posedge clock or negedge reset_n) begin
 //when fifo data is full, 
 	 else begin
 
-		case(dma_state):
+		case(dma_read_state):
 
 		IDLE: begin
 			if(cpu_cmd_valid && cpu_cmd_ready) begin //when cpu request comes, request read and write at the same time, if it goes in this block it means read lane is still available
+				cpu_cmd_valid<=1'b0;
+				cpu_cmd_resp <= OK;	
+				if(request_out_of_range || exceed_max_burst) begin
+					cpu_cmd_valid<=1'b1;
+					cpu_cmd_resp <= ERROR;	
+				end 
+
+				else begin
+					read_outs_counter = read_outs_counter + num_burst_request;
+					m_axi_arvalid<=1'b1;
+					m_axi_araddr <= cpu_cmd_src_addr;
+					m_axi_arsize<=MAX_SIZE;
+					if(num_burst_request==1) m_axi_arlen<= (cpu_cmd_byte_count/WSTRB_WIDTH)-1; 
+
+					else if(num_burst_request>1) begin
+						m_axi_arlen<= ((($floor(cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr) /WSTRB_WIDTH) -1; 
+						src_addr_block_position_temp <= src_addr_block_position;
+						end_addr_temp <= end_addr;
+						num_burst_request_temp<=num_burst_request;
+						num_burst_counter <=3'd1;
+						dma_read_state<=RESERVE_REQUEST;
+					end
+				end
+
+		end
+		
+		RESERVE_REQUEST: begin
+
+			num_burst_counter<=num_burst_counter+1'd1;
+			if(m_axi_arvalid && m_axi_arready) begin//if memory wants to accept the request this cycle, dont need to write next request in reserved fifo
 				m_axi_arvalid<=1'b1;
-				m_axi_araddr <= cpu_cmd_src_addr;
-				m_axi_arlen<= cpu_cmd_beat_count-1'b1; //assume cpu_cmd_beat_count >=1
 				m_axi_arsize<=MAX_SIZE;
-				
-				
+				m_axi_araddr <= 4096 * (src_addr_block_position_temp+num_burst_counter);
+				if(num_burst_counter == num_burst_request_temp - 1'b1) begin
+					m_axi_arlen<= $ceil((end_addr_temp-(4096 * (src_addr_block_position_temp+num_burst_counter)))/WSTRB_WIDTH) -1'd1;
+				end
+				else if(num_burst_counter<num_burst_request_temp - 1'b1) begin
+					m_axi_arlen<= 4096/WSTRB_WIDTH -1'd1;//send whole block
+				end
+			end
+
+			else begin
 
 
 			end
 
-		end
-		
-		REQUEST: begin
-		
-		
-		
-		
 		
 		end
 
@@ -277,4 +338,4 @@ end
 	 
 	 
 	 
-endmodule. saved
+endmodule
