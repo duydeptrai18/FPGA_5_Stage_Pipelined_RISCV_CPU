@@ -27,6 +27,8 @@ module dma #(
     input  logic [ADDR_WIDTH-1:0]  cpu_cmd_src_addr,
     input  logic [ADDR_WIDTH-1:0]  cpu_cmd_dst_addr,
     input  logic [9:0]             cpu_cmd_beat_count, // Up to 1023 beats per command
+	 output logic 						  cpu_cmd_result_valid,
+	 output logic 						  cpu_cmd_result,
 
     // AXI write address (AW)
     output logic                   m_axi_awvalid,
@@ -80,13 +82,13 @@ logic [(OUTSTANDING_WIDTH-1):0] write_outs_counter, read_outs_counter;
 wire write_lane_full = (write_outs_counter == MAX_OUTSTANDING_PER_LANE);
 wire read_lane_full  = (read_outs_counter == MAX_OUTSTANDING_PER_LANE);
 
-assign cpu_cmd_ready = !read_lane_full;
+assign cpu_cmd_ready = (read_outs_counter+num_burst_request) < MAX_OUTSTANDING_PER_LANE ;
 
 logic fifo_write_rrdata_enable, fifo_read_rrdata_enable;
 logic [DATA_WIDTH-1:0] fifo_rrdata_in, fifo_rrdata_out;
 logic fifo_rrdata_full,fifo_rrdata_empty;
 generate
-	if(FIFO_EXIST) begin: gen_fifo
+	if(FIFO_RRDATA_EXIST) begin: gen_fifo
 fifo #(
 		.FIFO_DEPTH(FIFO_DEPTH),
 		.FIFO_DATA_SIZE(DATA_WIDTH)
@@ -195,17 +197,24 @@ fifo #(
 				.fifo_empty(fifo_awrequest_empty)
 );
  
-logic [(MAX_BURST_WIDTH-1):0] num_burst_request;
-logic [ADDR_WIDTH:0] end_addr;
+logic [(MAX_BURST_WIDTH-1):0] num_read_burst;
+logic [(MAX_BURST_WIDTH-1):0] num_write_burst;
+logic [ADDR_WIDTH:0] end_read_addr;
+logic [ADDR_WIDTH:0] end_write_addr;
 logic request_out_of_range;
 logic exceed_max_burst;
 logic [3:0] src_addr_block_position;
+logic [3:0] dst_addr_block_position;
 always_comb begin
-	end_addr = {1'b0,cpu_cmd_src_addr}+{1'b0,cpu_cmd_byte_count};
-	request_out_of_range = cpu_cmd_src_addr < BASE_ADDRESS || cpu_cmd_src_addr > LAST_ADDRESS || end_addr >LAST_ADDRESS;
+	end_read_addr = {1'b0,cpu_cmd_src_addr}+{1'b0,cpu_cmd_byte_count};
+	end_write_addr = {1'b0,cpu_cmd_dst_addr}+{1'b0,cpu_cmd_byte_count};
 	src_addr_block_position= $floor(cpu_cmd_src_addr/4096); //block 0 means from byte 0 to byte 4095.
-	num_burst_request=$floor((cpu_cmd_src_addr+cpu_cmd_byte_count)/4096) - $floor(cpu_cmd_src_addr/4096) + 1;
-	exceed_max_burst = num_burst_request>MAX_OUTSTANDING_PER_LANE;
+	num_read_burst=$floor((cpu_cmd_src_addr+cpu_cmd_byte_count)/4096) - $floor(cpu_cmd_src_addr/4096) + 1;
+	dst_addr_block_position= $floor(cpu_cmd_dst_addr/4096); //block 0 means from byte 0 to byte 4095.
+	num_write_burst=$floor((cpu_cmd_dst_addr+cpu_cmd_byte_count)/4096) - $floor(cpu_cmd_dst_addr/4096) + 1;
+	
+	request_out_of_range = cpu_cmd_src_addr<BASE_ADDRESS || cpu_cmd_src_addr>LAST_ADDRESS || cpu_cmd_dst_addr<BASE_ADDRESS || cpu_cmd_dst_addr>LAST_ADDRESS || end_read_addr>LAST_ADDRESS || end_write_addr>LAST_ADDRESS;
+	exceed_max_burst = num_read_burst>MAX_OUTSTANDING_PER_LANE || num_write_burst>MAX_OUTSTANDING_PER_LANE;
 	
 
 end
@@ -270,7 +279,28 @@ always_ff @(posedge clock or negedge reset_n) begin
 //only turn off cpu read when read lane is full
 //when fifo data is full, 
 	 else begin
-
+		if(read_outs_counter>0) begin
+			//check read data
+			
+			if(m_axi_wvalid && m_axi_wready) begin
+				//request to pop read data, then next cycle, do wvalid with new read data, keep in state for 1 cycle 
+				if(FIFO_RRDATA_EXIST && !fifo_rrdata_empty) begin
+					//pop read data first
+				end
+			
+			end
+		
+		end
+		
+		if(write_outs_counter>0) begin
+			if(m_axi_bvalid && m_axi_bready) begin
+				cpu_cmd_result_valid<=1'b1;
+				cpu_cmd_result<=pop from result if error, otherwise ok. 
+				
+			end
+		
+		end
+		
 		case(dma_read_state):
 
 		IDLE: begin
@@ -278,8 +308,8 @@ always_ff @(posedge clock or negedge reset_n) begin
 				cpu_cmd_valid<=1'b0;
 				cpu_cmd_resp <= OK;	
 				if(request_out_of_range || exceed_max_burst) begin
-					cpu_cmd_valid<=1'b1;
-					cpu_cmd_resp <= ERROR;	
+					cpu_cmd_result_valid<=1'b1;
+					cpu_cmd_result <= ERROR;	
 				end 
 
 				else begin
@@ -323,10 +353,62 @@ always_ff @(posedge clock or negedge reset_n) begin
 
 		
 		end
+		
+		HOLD_WRITE_DATA: begin
+		
+			if(m_axi_wvalid && m_axi_wready) begin //read enable is in the same cycle as this, so data will not be available until the next cycle.
+				if(FIFO_RRDATA_EXIST && !fifo_rrdata_empty) begin
+					dma_write_state<=POP_RDATA;
+				end
+				
+				else if(FIFO_RRDATA_EXIST && fifo_rrdata_empty) begin
+					//if need to send more write data, then wait until data is send from read lane, otherwise go to finish.
+				end
+			end
+		
+		
+		end
 
 
+		POP_RDATA: begin
+			m_axi_wvalid<=1'b1;
+			m_axi_wdata<= JUSTpOPRDATA;
+			dma_write_state<=HOLD_WRITE_DATA;
+		
+		end
 
 
+		case(dma_write_state):
+
+		IDLE: begin
+			if(cpu_cmd_valid && cpu_cmd_ready) begin //when cpu request comes, request read and write at the same time, if it goes in this block it means read lane is still available
+				cpu_cmd_valid<=1'b0;
+				cpu_cmd_resp <= OK;	
+				if(request_out_of_range || exceed_max_burst) begin
+					cpu_cmd_result_valid<=1'b1;
+					cpu_cmd_result <= ERROR;	
+				end 
+
+				else begin
+					read_outs_counter = read_outs_counter + num_burst_request;
+					m_axi_arvalid<=1'b1;
+					m_axi_araddr <= cpu_cmd_src_addr;
+					m_axi_arsize<=MAX_SIZE;
+					if(num_burst_request==1) m_axi_arlen<= (cpu_cmd_byte_count/WSTRB_WIDTH)-1; 
+
+					else if(num_burst_request>1) begin
+						m_axi_arlen<= ((($floor(cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr) /WSTRB_WIDTH) -1; 
+						src_addr_block_position_temp <= src_addr_block_position;
+						end_addr_temp <= end_addr;
+						num_burst_request_temp<=num_burst_request;
+						num_burst_counter <=3'd1;
+						dma_read_state<=RESERVE_REQUEST;
+					end
+				end
+
+		end		
+	
+		
 
 
 	end
