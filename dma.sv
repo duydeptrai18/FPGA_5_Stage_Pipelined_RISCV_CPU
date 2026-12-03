@@ -11,6 +11,7 @@ module dma #(
     localparam int FIFO_RRDATA_EXIST 	   = FIFO_DEPTH > 0,
     localparam int REQUEST_FIFO_WIDTH   = $bits(request_t),
 	 
+	 localparam logic FIFO_REQUEST_EXIST = MAX_OUTSTANDING_PER_LANE>1,
 	 localparam logic [1:0] BURST_FIXED = 2'b00,
 	 localparam logic [1:0] BURST_INCR  = 2'b01,
 	 localparam logic [1:0] BURST_WRAP  = 2'b10
@@ -173,9 +174,9 @@ wire request_t fifo_awrequest_in= '{
 request_t fifo_awrequest_out;
 
 generate
-if(MAX_OUTSTANDING_PER_LANE>1)begin: gen_request_fifo
+if(FIFO_REQUEST_EXIST)begin: gen_request_fifo
 	fifo #(
-		.FIFO_DEPTH(MAX_OUTSTANDING_PER_LANE),
+		.FIFO_DEPTH(MAX_OUTSTANDING_PER_LANE-1),
 		.FIFO_DATA_SIZE(REQUEST_FIFO_WIDTH)
 	)fifo_arrequest_unit(
 					.clock(clock),
@@ -188,7 +189,7 @@ if(MAX_OUTSTANDING_PER_LANE>1)begin: gen_request_fifo
 					.fifo_empty(fifo_arrequest_empty)
 	);
 	fifo #(
-		.FIFO_DEPTH(MAX_OUTSTANDING_PER_LANE),
+		.FIFO_DEPTH(MAX_OUTSTANDING_PER_LANE-1),
 		.FIFO_DATA_SIZE(REQUEST_FIFO_WIDTH)
 	)fifo_awrequest_unit(
 					.clock(clock),
@@ -200,6 +201,19 @@ if(MAX_OUTSTANDING_PER_LANE>1)begin: gen_request_fifo
 					.fifo_full(fifo_awrequest_full),
 					.fifo_empty(fifo_awrequest_empty)
 	);
+	fifo #(
+		.FIFO_DEPTH(MAX_OUTSTANDING_PER_LANE-1),
+		.FIFO_DATA_SIZE(2)
+	)fifo_awrequest_unit(
+					.clock(clock),
+					.reset_n(reset_n),
+					.write_enable(fifo_write_error_enable),
+					.read_enable(fifo_read_error_enable),
+					.write_data(fifo_error_in),
+					.read_data(fifo_error_out),
+					.fifo_full(fifo_error_full),
+					.fifo_empty(fifo_error_empty)
+	);	
 end
 endgenerate
  
@@ -226,21 +240,21 @@ always_comb begin
 end
 
 always_comb begin
-	fifo_error_enable = 1'b0;
+	fifo_write_error_enable = 1'b0;
 	if(request_out_of_range || exceed_max_burst) begin
-		if(FIFO_EXIST && fifo_error_empty) begin
+		if(FIFO_REQUEST_EXIST && fifo_error_empty) begin
 			if(cpu_cmd_valid) begin
-				fifo_error_enable <= 1'b1;
+				fifo_write_error_enable = 1'b1;
 				
 			end
 			else begin
-				fifo_error_enable <= 1'b0;
-				cpu_cmd_valid<=1'b1;
-				cpu_cmd_resp <= ERROR;
+				fifo_write_error_enable = 1'b0;
+				cpu_cmd_valid=1'b1;
+				cpu_cmd_resp = ERROR;
 			end
 		end 
 		else begin
-			fifo_error_enable <= 1'b1;
+			fifo_write_error_enable = 1'b1;
 		end
 	end 
 end
