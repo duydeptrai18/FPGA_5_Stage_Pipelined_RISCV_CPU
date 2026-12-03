@@ -163,19 +163,7 @@ request_t fifo_arrequest_out;
 wire request_t fifo_arrequest_in = '{ 
 	addr: , len: , size: , burst: , id: , prot: 
 };
-fifo #(
-	.FIFO_DEPTH(MAX_OUTSTANDING_PER_LANE),
-	.FIFO_DATA_SIZE(REQUEST_FIFO_WIDTH)
-)fifo_arrequest_unit(
-				.clock(clock),
-				.reset_n(reset_n),
-				.write_enable(fifo_write_arrequest_enable),
-				.read_enable(fifo_read_arrequest_enable),
-				.write_data(fifo_arrequest_in),
-				.read_data(fifo_arrequest_out),
-				.fifo_full(fifo_arrequest_full),
-				.fifo_empty(fifo_arrequest_empty)
-);
+
 
 logic fifo_write_awrequest_enable,fifo_read_awrequest_enable;
 logic fifo_awrequest_full, fifo_awrequest_empty;	
@@ -183,19 +171,37 @@ wire request_t fifo_awrequest_in= '{
 	addr: , len: , size: , burst: , id: , prot: 
 }; 
 request_t fifo_awrequest_out;
-fifo #(
-	.FIFO_DEPTH(MAX_OUTSTANDING_PER_LANE),
-	.FIFO_DATA_SIZE(REQUEST_FIFO_WIDTH)
-)fifo_awrequest_unit(
-				.clock(clock),
-				.reset_n(reset_n),
-				.write_enable(fifo_write_awrequest_enable),
-				.read_enable(fifo_read_awrequest_enable),
-				.write_data(fifo_awrequest_in),
-				.read_data(fifo_awrequest_out),
-				.fifo_full(fifo_awrequest_full),
-				.fifo_empty(fifo_awrequest_empty)
-);
+
+generate
+if(MAX_OUTSTANDING_PER_LANE>1)begin: gen_request_fifo
+	fifo #(
+		.FIFO_DEPTH(MAX_OUTSTANDING_PER_LANE),
+		.FIFO_DATA_SIZE(REQUEST_FIFO_WIDTH)
+	)fifo_arrequest_unit(
+					.clock(clock),
+					.reset_n(reset_n),
+					.write_enable(fifo_write_arrequest_enable),
+					.read_enable(fifo_read_arrequest_enable),
+					.write_data(fifo_arrequest_in),
+					.read_data(fifo_arrequest_out),
+					.fifo_full(fifo_arrequest_full),
+					.fifo_empty(fifo_arrequest_empty)
+	);
+	fifo #(
+		.FIFO_DEPTH(MAX_OUTSTANDING_PER_LANE),
+		.FIFO_DATA_SIZE(REQUEST_FIFO_WIDTH)
+	)fifo_awrequest_unit(
+					.clock(clock),
+					.reset_n(reset_n),
+					.write_enable(fifo_write_awrequest_enable),
+					.read_enable(fifo_read_awrequest_enable),
+					.write_data(fifo_awrequest_in),
+					.read_data(fifo_awrequest_out),
+					.fifo_full(fifo_awrequest_full),
+					.fifo_empty(fifo_awrequest_empty)
+	);
+end
+endgenerate
  
 logic [(MAX_BURST_WIDTH-1):0] num_read_burst;
 logic [(MAX_BURST_WIDTH-1):0] num_write_burst;
@@ -220,22 +226,23 @@ always_comb begin
 end
 
 always_comb begin
-				if(request_out_of_range) begin
-					if(FIFO_EXIST && fifo_error_empty) begin
-						if(cpu_cmd_valid) begin
-							fifo_error_enable <= 1'b1;
-							
-						end
-						else begin
-							fifo_error_enable <= 1'b0;
-							cpu_cmd_valid<=1'b1;
-							cpu_cmd_resp <= ERROR;
-						end
-					end 
-					else begin
-						fifo_error_enable <= 1'b1;
-					end
-				end 
+	fifo_error_enable = 1'b0;
+	if(request_out_of_range || exceed_max_burst) begin
+		if(FIFO_EXIST && fifo_error_empty) begin
+			if(cpu_cmd_valid) begin
+				fifo_error_enable <= 1'b1;
+				
+			end
+			else begin
+				fifo_error_enable <= 1'b0;
+				cpu_cmd_valid<=1'b1;
+				cpu_cmd_resp <= ERROR;
+			end
+		end 
+		else begin
+			fifo_error_enable <= 1'b1;
+		end
+	end 
 end
 
 always_ff @(posedge clock or negedge reset_n) begin
@@ -408,7 +415,33 @@ always_ff @(posedge clock or negedge reset_n) begin
 
 		end		
 	
-		
+		case(w_state): 
+
+		IDLE: begin
+			m_axi_wvalid <=1'b0;
+			if(FIFO_RRDATA_EXIST && rrdata_valid) begin
+				m_axi_wvalid <=1'b1;
+				m_axi_wdata<= just pop data;
+				w_state<=HOLD_W_DATA;	
+			end
+			else if(FIFO_RRDATA_EXIST && fifo_empty(or no pop data recently, fifo empty is wrong) && m_axi_rvalid &&m_axi_rready ) begin
+				m_axi_wvalid <=1'b1;
+				m_axi_wdata<= m_axi_rdata;
+				w_state<=HOLD_W_DATA;
+			end
+		end
+
+		HOLD_W_DATA: begin
+			if(m_axi_wvalid && m_axi_wready) begin
+				m_axi_wvalid <=1'b0;
+				w_state<=IDLE;
+				if(FIFO_RRDATA_EXIST && !fifo_rrdata_empty) rrdata_valid <= 1'b1;
+				else if(FIFO_RRDATA_EXIST && fifo_rrdata_empty) rrdata_valid <= 1'b0;
+			end
+
+		end
+	
+	
 
 
 	end
