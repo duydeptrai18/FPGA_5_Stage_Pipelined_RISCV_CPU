@@ -369,7 +369,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 				
 			 end
 		end
-		
+		//tomorrow, fix the case when fifo is not empty and new cpu request comes, then cant just put counter = 1, have to start from 0, push the first request instead of putting it in the main line. 
 		RESERVE_REQUEST: begin
 
 			num_ar_counter<=num_ar_counter+1;
