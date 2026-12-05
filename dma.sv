@@ -172,26 +172,52 @@ typedef struct packed {
      logic [2:0]             prot,
 } request_t
 
-wire fifo_write_arrequest_enable = cpu_cmd_valid && cpu_cmd_ready;
-wire fifo_read_arrequest_enable;
+wire fifo_read_arrequest_enable, fifo_write_arrequest_enable;
 logic fifo_arrequest_full, fifo_arrequest_empty;
-request_t fifo_arrequest_out;
+wire request_t fifo_arrequest_out;
 wire request_t fifo_arrequest_in;
 always_comb begin
-if(num_ar_counter == num_ar_counter_temp - 1'b1)
+fifo_read_arrequest_enable=1'b0;
+
+if(m_axi_arvalid && m_axi_arready && !fifo_arrequest_empty) fifo_read_arrequest_enable=1'b1;
+
+end
+always_comb begin
+fifo_write_arrequest_enable=1'b0;
+
+if((ar_state == RESERVE_REQUEST || ar_state == WAIT_FIFO_POP) && m_axi_arvalid && !m_axi_arready && !fifo_arrequest_full) fifo_write_arrequest_enable=1'b1;
+
+end
+always_comb begin
+	fifo_arrequest_in = '{ 
+	addr:'0,
+	len: '0,
+	size:'0 , burst:'0 , id:'0 , prot:'0
+	};
+if(num_ar_counter == 0) begin
+	if(num_ar_counter_temp == 1) 	fifo_arrequest_in = '{ 
+	addr:cpu_cmd_src_addr_temp,
+	len: (cpu_cmd_byte_count/WSTRB_WIDTH)-1,
+	size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
+	};
+	else if(num_ar_counter_temp > 1)	fifo_arrequest_in = '{ 
+	addr:cpu_cmd_src_addr_temp,
+	len: ((($floor(cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr) /WSTRB_WIDTH) -1,
+	size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
+	};
+end
+else if(num_ar_counter == num_ar_counter_temp - 1'b1)
 	fifo_arrequest_in = '{ 
 	addr:4096 * (src_addr_block_position_temp + num_ar_counter),
 	len: $ceil((end_addr_temp-(4096 * (src_addr_block_position_temp+num_ar_counter)))/WSTRB_WIDTH) -1'd1,
 	size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
 	};
-
 else if(num_ar_counter < num_ar_counter_temp - 1'b1) 
 	fifo_arrequest_in = '{ 
 	addr:4096 * (src_addr_block_position_temp + num_ar_counter),
-	len: m_axi_arlen<= 4096/WSTRB_WIDTH -1'd1,
+	len: 4096/WSTRB_WIDTH -1'd1,
 	size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
 	};
-
 end
 
 
@@ -200,7 +226,14 @@ logic fifo_awrequest_full, fifo_awrequest_empty;
 wire request_t fifo_awrequest_in= '{ 
 	addr: , len: , size: , burst: , id: , prot: 
 }; 
-request_t fifo_awrequest_out;
+wire request_t fifo_awrequest_out;
+
+logic fifo_write_arrequest_reserved_enable, fifo_read_arrequest_reserved_enable;
+logic fifo_arrequest_reserved_full, fifo_arrequest_reserved_empty;
+wire request_t fifo_arrequest_reserved_in= '{ 
+	addr: , len: , size: , burst: , id: , prot: 
+}; 
+wire request_t fifo_arrequest_reserved_out;
 
 generate
 if(FIFO_REQUEST_EXIST)begin: gen_request_fifo
@@ -216,6 +249,19 @@ if(FIFO_REQUEST_EXIST)begin: gen_request_fifo
 					.read_data(fifo_arrequest_out),
 					.fifo_full(fifo_arrequest_full),
 					.fifo_empty(fifo_arrequest_empty)
+	);
+	fifo #(
+		.FIFO_DEPTH(MAX_OUTSTANDING_PER_LANE-1),
+		.FIFO_DATA_SIZE(REQUEST_FIFO_WIDTH)
+	)fifo_arrequest_reserved_unit(
+					.clock(clock),
+					.reset_n(reset_n),
+					.write_enable(fifo_write_arrequest_reserved_enable),
+					.read_enable(fifo_read_arrequest_reserved_enable),
+					.write_data(fifo_arrequest_reserved_in),
+					.read_data(fifo_arrequest_reserved_out),
+					.fifo_full(fifo_arrequest_reserved_full),
+					.fifo_empty(fifo_arrequest_reserved_empty)
 	);
 	fifo #(
 		.FIFO_DEPTH(MAX_OUTSTANDING_PER_LANE-1),
@@ -246,8 +292,8 @@ if(FIFO_REQUEST_EXIST)begin: gen_request_fifo
 end
 endgenerate
  
-logic [(MAX_BURST_WIDTH-1):0] num_read_burst;
-logic [(MAX_BURST_WIDTH-1):0] num_write_burst;
+logic [(MAX_BURST_WIDTH-1):0] num_ar_burst;
+logic [(MAX_BURST_WIDTH-1):0] num_aw_burst;
 logic [ADDR_WIDTH:0] end_read_addr;
 logic [ADDR_WIDTH:0] end_write_addr;
 logic request_out_of_range;
@@ -258,15 +304,15 @@ always_comb begin
 	end_read_addr = {1'b0,cpu_cmd_src_addr}+{1'b0,cpu_cmd_byte_count};
 	end_write_addr = {1'b0,cpu_cmd_dst_addr}+{1'b0,cpu_cmd_byte_count};
 	src_addr_block_position= $floor(cpu_cmd_src_addr/4096); //block 0 means from byte 0 to byte 4095.
-	num_read_burst=$floor((cpu_cmd_src_addr+cpu_cmd_byte_count)/4096) - $floor(cpu_cmd_src_addr/4096) + 1;
+	num_ar_burst=$floor((cpu_cmd_src_addr+cpu_cmd_byte_count)/4096) - $floor(cpu_cmd_src_addr/4096) + 1;
 	dst_addr_block_position= $floor(cpu_cmd_dst_addr/4096); //block 0 means from byte 0 to byte 4095.
-	num_write_burst=$floor((cpu_cmd_dst_addr+cpu_cmd_byte_count)/4096) - $floor(cpu_cmd_dst_addr/4096) + 1;
+	num_aw_burst=$floor((cpu_cmd_dst_addr+cpu_cmd_byte_count)/4096) - $floor(cpu_cmd_dst_addr/4096) + 1;
 	
 	request_out_of_range = cpu_cmd_src_addr<BASE_ADDRESS || cpu_cmd_src_addr>LAST_ADDRESS || cpu_cmd_dst_addr<BASE_ADDRESS || cpu_cmd_dst_addr>LAST_ADDRESS || end_read_addr>LAST_ADDRESS || end_write_addr>LAST_ADDRESS;
-	//exceed_max_burst = num_read_burst>MAX_OUTSTANDING_PER_LANE || num_write_burst>MAX_OUTSTANDING_PER_LANE;
+	//exceed_max_burst = num_ar_burst>MAX_OUTSTANDING_PER_LANE || num_aw_burst>MAX_OUTSTANDING_PER_LANE;
 	
 end
-
+/*
 typedef enum logic [1:0]{
 	OK,
    ERROR,
@@ -289,8 +335,8 @@ end
 always_comb begin
 	fifo_read_error_enable = 1'b0;
 
-
 end
+*/
 
 always_ff @(posedge clock or negedge reset_n) begin
     if (!reset_n) begin
@@ -337,80 +383,255 @@ always_ff @(posedge clock or negedge reset_n) begin
 		case(ar_state):
 
 		IDLE: begin
-			if(cpu_cmd_valid && cpu_cmd_ready && !exceed_max_burst) begin //when cpu request comes, request read and write at the same time, if it goes in this block it means read lane is still available
-					if(m_axi_arvalid && m_axi_arready) begin
-						if(fifo_arrequest_empty) begin
-							read_outs_counter <= read_outs_counter + num_burst_request;
-							m_axi_arvalid<=1'b1;
-							m_axi_araddr <= cpu_cmd_src_addr;
-							m_axi_arsize<=MAX_SIZE;
-							if(num_burst_request==1) m_axi_arlen<= (cpu_cmd_byte_count/WSTRB_WIDTH)-1; 
-
-							else if(num_burst_request>1) begin
-								m_axi_arlen<= ((($floor(cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr) /WSTRB_WIDTH) -1; 
-								src_addr_block_position_temp <= src_addr_block_position;
-								end_addr_temp <= end_addr;
-								num_read_burst_temp<=num_read_burst;
-								num_ar_counter <=1;
-								ar_state<=RESERVE_REQUEST;
-							end
+			//------------------------------------------------------------
+			/*
+			if(fifo_arrequest_empty) begin //if no more request in fifo
+				if(cpu_cmd_valid && cpu_cmd_ready && !exceed_max_burst) begin //if cpu request comes this cycle
+					if(m_axi_arvalid) begin //if there is still 1 pending request
+						if(m_axi_arready) begin
+							//ar_valid = 1 next cycle first request,
+							//if num_read_burst >1, push from the second request into fifo in state reserve request
 						end
-						else if(!fifo_arrequest_empty) begin
-							m_axi_arvalid<=1'b0;
-							ar_state<=WAIT_FIFO_POP;
+						else if(!m_axi_arready) begin
+							ar_state<= RESERVE_REQUEST;
+							//keep the arvalid = 1
+							//push from the first request into fifo in state reserve request
 						end
-						
 					end
-					
-					else if(m_axi_arvalid && !m_axi_arready) begin
-						m_axi_arvalid<=1'b0;
-						ar_state<=RESERVE_REQUEST;
-					end
-				
-			 end
-		end
-		//tomorrow, fix the case when fifo is not empty and new cpu request comes, then cant just put counter = 1, have to start from 0, push the first request instead of putting it in the main line. 
-		RESERVE_REQUEST: begin
-
-			num_ar_counter<=num_ar_counter+1;
-			if(m_axi_arvalid && m_axi_arready) begin//if memory wants to accept the request this cycle, dont need to write next request in reserved fifo
-				if(fifo_arrequest_empty) begin
-					m_axi_arvalid<=1'b1;
-					m_axi_arsize<=MAX_SIZE;
-					m_axi_araddr <= 4096 * (src_addr_block_position_temp+num_ar_counter);
-					if(num_ar_counter == num_burst_request_temp - 1'b1) begin
-						ar_state <= HOLD_REQUEST;
-						m_axi_arlen<= $ceil((end_addr_temp-(4096 * (src_addr_block_position_temp+num_ar_counter)))/WSTRB_WIDTH) -1'd1;
-					end
-					else if(num_ar_counter<num_burst_request_temp - 1'b1) begin
-						m_axi_arlen<= 4096/WSTRB_WIDTH -1'd1;//send whole block
-					end
+					else if(!m_axi_arvalid) begin//if no request left  
+						if(m_axi_arready) begin
+							//ar_valid= 1 next cycle first request,
+							//if num_read_burst >1, push from the second request into fifo in state reserve request
+						end
+						else if(!m_axi_arready) begin
+							//ar_valid= 1 next cycle first request,
+							//if num_read_burst >1, push from the second request into fifo in state reserve request
+						end
 				end
-				
-				else begin
-				
-					if(num_ar_counter < num_burst_request_temp - 1'b1) begin
-						m_axi_arvalid<=1'b0;
-						ar_state <= WAIT_FIFO_POP;
-
+				else begin //if no cpu request comes this cycle
+					if(m_axi_arvalid) begin //if there is still 1 pending request
+						if(m_axi_arready) begin
+							//ar_valid = 0 next cycle
+							//stay in IDLE
+						end
+						else if(!m_axi_arready) begin
+							//keep the arvalid = 1, 
+							//stay in IDLE
+						end
 					end
-
-					else if(num_ar_counter == num_burst_request_temp - 1'b1) begin
-						ar_state <= HOLD_REQUEST;
-						m_axi_arlen<= $ceil((end_addr_temp-(4096*(src_addr_block_position_temp+num_ar_counter)))/WSTRB_WIDTH) -1'd1;
-					end
+					else if(!m_axi_arvalid) begin//if no request left  
+						if(m_axi_arready) begin
+							//do nothing, wait for next cpu request
+							////stay in IDLE
+						end
+						else if(!m_axi_arready) begin
+							//do nothing, wait for next cpu request
+							////stay in IDLE
+						end
 				end
 			end
 
-			else if(num_ar_counter == num_burst_request_temp - 1'b1) begin
-				ar_state<=HOLD_REQUEST;
+
+			else if(!fifo_arrequest_empty) begin
+				if(cpu_cmd_valid && cpu_cmd_ready && !exceed_max_burst) begin //if cpu request comes this cycle
+					if(m_axi_arvalid) begin //if there is a pending request
+						if(m_axi_arready) begin
+							//go to pop_data_state to get the pop data
+							//also push from the first request into fifo
+						end
+						else if(!m_axi_arready) begin
+							ar_state<= RESERVE_REQUEST;
+							//keep the arvalid = 1
+							//push from the first request into fifo 
+						end
+					end
+					else if(!m_axi_arvalid) begin//if no request left  
+						if(m_axi_arready) begin
+							//go to pop_data_state to get the pop data
+							//also push from the first request into fifo
+						end
+						else if(!m_axi_arready) begin
+							//go to pop_data_state to get the pop data
+							//also push from the first request into fifo
+						end
+				end
+				else begin //if no cpu request comes this cycle
+					if(m_axi_arvalid) begin //if there is still 1 pending request
+						if(m_axi_arready) begin
+							//go to pop_data_state to get the pop data
+						end
+						else if(!m_axi_arready) begin
+							//keep the arvalid = 1 
+							//stay in IDLE
+						end
+					end
+					else if(!m_axi_arvalid) begin//if no request left  
+						if(m_axi_arready) begin
+							//go to pop_data_state to get the pop data
+						end
+						else if(!m_axi_arready) begin
+							//go to pop_data_state to get the pop data
+						end
+					end
+				end
+			end
+			*/
+//------------------------------------------------------------
+			if(!FIFO_REQUEST_EXIST) begin
+				if(cpu_cmd_valid && cpu_cmd_ready && !exceed_max_burst) begin
+						m_axi_arvalid<=1'b1;
+						m_axi_araddr <= cpu_cmd_src_addr;
+						m_axi_arsize<=MAX_SIZE;
+						m_axi_arlen<= (cpu_cmd_byte_count/WSTRB_WIDTH)-1;	
+						read_outs_counter <= read_outs_counter + 1;		
+				
+				end
+				
+				else if(m_axi_arvalid && m_axi_arready) begin
+					m_axi_arvalid<=1'b0;
+				
+				end
+			
+			end
+
+			else if(fifo_arrequest_empty) begin //if no more request in fifo
+				if(cpu_cmd_valid && cpu_cmd_ready && !exceed_max_burst) begin //if cpu request comes this cycle
+					cpu_cmd_src_addr_temp <= cpu_cmd_src_addr;
+					src_addr_block_position_temp <= src_addr_block_position;
+					end_araddr_temp <= end_araddr;
+					num_ar_burst_temp<=num_ar_burst;	
+					num_ar_remain<=num_ar_remain + num_ar_burst;
+					read_outs_counter <= read_outs_counter + num_ar_burst;
+					if(m_axi_arvalid && !m_axi_arready) begin
+							
+							//keep the arvalid = 1, the old request data
+							//push from the first request into fifo in state reserve request
+							ar_state<= RESERVE_REQUEST;
+							num_ar_counter <=0;
+
+					end
+					else begin
+						if(m_axi_arvalid && m_axi_arready)num_ar_remain<=num_ar_remain + num_ar_burst-1;
+							//ar_valid = 1 next cycle first request,
+							//if num_ar_burst >1, push from the second request into fifo in state reserve request
+							ar_state<=IDLE;
+							m_axi_arvalid<=1'b1;
+							m_axi_araddr <= cpu_cmd_src_addr;
+							m_axi_arsize<=MAX_SIZE;
+							m_axi_arlen<= (cpu_cmd_byte_count/WSTRB_WIDTH)-1; 
+
+							if(num_ar_burst>1) begin
+							
+								m_axi_arlen<= ((($floor(cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr) /WSTRB_WIDTH) -1; 
+								num_ar_counter <=1;
+								ar_state<=RESERVE_REQUEST;
+					end
+
+				end
+				else begin //if no cpu request comes this cycle
+					if(m_axi_arvalid && m_axi_arready) begin //if there is still 1 pending request
+							num_ar_remain<=num_ar_remain-1;
+							m_axi_arvalid<=1'b0;
+							//ar_valid = 0 next cycle
+							//stay in IDLE
+						
+					end
+					//else begin
+							//do nothing, wait for next cpu request
+							////stay in IDLE
+					//end
+				end
+
+			end
+
+
+			else if(!fifo_arrequest_empty) begin
+
+				if(cpu_cmd_valid && cpu_cmd_ready && !exceed_max_burst) begin //if cpu request comes this cycle
+					num_ar_remain<=num_ar_remain + num_ar_burst;
+					src_addr_block_position_temp <= src_addr_block_position;
+					end_addr_temp <= end_addr;
+					num_ar_burst_temp<=num_ar_burst;
+					num_ar_counter <=0;					
+					ar_state<= RESERVE_REQUEST;
+					//push from the first request into fifo
+					if(m_axi_arvalid && !m_axi_arready) begin //if there is a pending request
+							//keep the arvalid = 1, the old request data
+							
+					end
+					else begin
+						if(m_axi_arvalid && m_axi_arready) num_ar_remain<=num_ar_remain + num_ar_burst-1;
+							//go to pop_data_state to get the pop data
+							m_axi_arvalid<=1'b0;
+							ar_state<= WAIT_FIFO_POP;
+							ar_next_state<=RESERVE_REQUEST;		
+					end
+				end
+				else begin //if no cpu request comes this cycle
+					if(m_axi_arvalid && !m_axi_arready) begin //if there is still 1 pending request
+							//DO NOTHING
+							//keep the arvalid = 1, the old request data 
+							//stay in IDLE
+					end
+					else begin 
+						if(m_axi_arvalid && m_axi_arready) num_ar_remain<=num_ar_remain-1;
+							//go to pop_data_state to get the pop data
+							m_axi_arvalid<=1'b0;
+							ar_state<=WAIT_FIFO_POP;
+							ar_next_state<=IDLE;
+					end
+
+				end
+			end
+
+//------------------------------------------------------------				
+		RESERVE_REQUEST: begin
+
+			num_ar_counter<=num_ar_counter+1;
+			if(fifo_arrequest_empty) begin
+				if(m_axi_arvalid&&!m_axi_arready) begin
+						//hold arvalid, do nothing
+				end
+				else begin
+					if(m_axi_arvalid&&m_axi_arready) num_ar_remain<=num_ar_remain-1;
+					m_axi_arvalid<=1'b1;
+					m_axi_arsize<=MAX_SIZE;
+
+					if(num_ar_counter==0)begin
+						if(num_ar_burst_temp==1)  m_axi_arlen<=(cpu_cmd_byte_count/WSTRB_WIDTH)-1;
+						else if(num_ar_burst_temp>1) m_axi_arlen<= ((($floor(cpu_cmd_src_addr_temp/4096)+1)*4096 - cpu_cmd_src_addr_temp) /WSTRB_WIDTH) -1; 
+						m_axi_araddr <=cpu_cmd_src_addr_temp;
+					end
+					else begin
+						m_axi_arlen<= 4096/WSTRB_WIDTH -1'd1;//send whole block
+						m_axi_araddr <= 4096 * (src_addr_block_position_temp+num_ar_counter);
+						if(num_ar_counter==num_ar_burst_temp-1) m_axi_arlen<= $ceil((end_addr_temp-(4096 * (src_addr_block_position_temp+num_ar_counter)))/WSTRB_WIDTH) -1'd1;//send last address - closest lower multiple of 4096
+					end
+					
+				end
+			end
+			else if(!fifo_arrequest_empty) begin
+				if(m_axi_arvalid&&!m_axi_arready) begin
+						//hold arvalid, do nothing
+				end	
+				else begin
+					if(m_axi_arvalid && m_axi_arready) begin 
+						m_axi_arvalid<=1'b0;
+						num_ar_remain<=num_ar_remain-1;
+					end
+					ar_state <= WAIT_FIFO_POP;
+					ar_next_state<=RESERVE_REQUEST;
+				end							
+			end
+			
+			if(num_ar_counter==num_ar_burst_temp-1) begin
+					ar_state<=IDLE;
 			end
 		end
 		
 		WAIT_FIFO_POP: begin //if fifo takes more cycles to return back data, just add counter to count cycles
 			num_ar_counter<=num_ar_counter+1;
-			ar_state<=IDLE;
-			num_ar_counter<=num_ar_counter+1;			
+			ar_state<=ar_next_state;			
 			m_axi_arvalid<=1'b1;
 			m_axi_araddr<=fifo_arrequest_out.addr;
 			m_axi_arlen<=fifo_arrequest_out.len;
@@ -418,83 +639,30 @@ always_ff @(posedge clock or negedge reset_n) begin
 			m_axi_arburst<=fifo_arrequest_out.burst;
 			m_axi_arid<=fifo_arrequest_out.id;
 			m_axi_arprot<=fifo_arrequest_out.prot;	
-			 
-
+			if(num_ar_counter==num_ar_burst_temp-1) ar_state<=IDLE;
 		end
 
 		
+		endcase
 
-
-always_comb begin
-fifo_read_arrequest_enable=1'b0;
-
-if(ar_state == RESERVE_REQUEST && m_axi_arvalid && m_axi_arready && !fifo_arrequest_empty) fifo_read_arrequest_enable=1'b1;
-
-end
 		
-always_comb begin
-fifo_write_arrequest_enable=1'b0;
+		case(aw_state): 
 
-if(ar_state == RESERVE_REQUEST && m_axi_arvalid && !m_axi_arready && !fifo_arrequest_full) fifo_write_arrequest_enable=1'b1;
-
-end
 		
-		case(aw_state):
-
-		IDLE: begin
-			if(cpu_cmd_valid && cpu_cmd_ready && !exceed_max_burst) begin //when cpu request comes, request read and write at the same time, if it goes in this block it means read lane is still available
-				/*cpu_cmd_valid<=1'b0;
-				cpu_cmd_resp <= OK;	
-				if(request_out_of_range || exceed_max_burst) begin
-					cpu_cmd_result_valid<=1'b1;
-					cpu_cmd_result <= ERROR;	
-				end*/ 
-
-					read_outs_counter = read_outs_counter + num_burst_request;
-					m_axi_arvalid<=1'b1;
-					m_axi_araddr <= cpu_cmd_src_addr;
-					m_axi_arsize<=MAX_SIZE;
-					if(num_burst_request==1) m_axi_arlen<= (cpu_cmd_byte_count/WSTRB_WIDTH)-1; 
-
-					else if(num_burst_request>1) begin
-						m_axi_arlen<= ((($floor(cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr) /WSTRB_WIDTH) -1; 
-						src_addr_block_position_temp <= src_addr_block_position;
-						end_addr_temp <= end_addr;
-						num_read_burst_temp<=num_read_burst;
-						num_read_counter <=3'd1;
-						ar_state<=RESERVE_REQUEST;
-					end
-	
-		end
 		
-		RESERVE_REQUEST: begin
-
-			num_read_counter<=num_read_counter+1'd1;
-			if(m_axi_arvalid && m_axi_arready) begin//if memory wants to accept the request this cycle, dont need to write next request in reserved fifo
-				m_axi_arvalid<=1'b1;
-				m_axi_arsize<=MAX_SIZE;
-				m_axi_araddr <= 4096 * (src_addr_block_position_temp+num_read_counter);
-				if(num_read_counter == num_burst_request_temp - 1'b1) begin
-					m_axi_arlen<= $ceil((end_addr_temp-(4096 * (src_addr_block_position_temp+num_read_counter)))/WSTRB_WIDTH) -1'd1;
-				end
-				else if(num_read_counter<num_burst_request_temp - 1'b1) begin
-					m_axi_arlen<= 4096/WSTRB_WIDTH -1'd1;//send whole block
-				end
-			end
-		
-		end		
+				
+		endcase
 	
 		case(w_state): 
 
 		IDLE: begin
+			rrdata_valid <= 1'b0;
 			if(rrdata_valid) begin
-				rrdata_valid <= 1'b0;
 				m_axi_wvalid <=1'b1;
 				m_axi_wdata<= fifo_rrdata_out;
 				w_state<=HOLD_W_DATA;	
 			end
 			else if(m_axi_rvalid && m_axi_rready) begin
-				rrdata_valid <= 1'b0;
 				m_axi_wvalid <=1'b1;
 				m_axi_wdata<= m_axi_rdata;
 				w_state<=HOLD_W_DATA;
@@ -507,7 +675,6 @@ end
 				w_state<=IDLE;
 				if(!fifo_rrdata_empty) rrdata_valid <= 1'b1;
 				else if(fifo_rrdata_empty) begin
-					rrdata_valid <= 1'b0;
 					if(m_axi_rvalid && m_axi_rready) begin
 						m_axi_wvalid <=1'b1;
 						m_axi_wdata<= m_axi_rdata;
@@ -515,9 +682,10 @@ end
 					end
 				end
 			end
-
 		end
-	
+		
+		
+		endcase
 	
 
 
