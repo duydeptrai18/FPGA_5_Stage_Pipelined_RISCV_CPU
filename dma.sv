@@ -131,7 +131,8 @@ wire read_lane_full  = (read_outs_counter == MAX_OUTSTANDING_PER_LANE);
 assign cpu_cmd_ready = (read_outs_counter+num_read_request) < MAX_OUTSTANDING_PER_LANE || (write_outs_counter+num_write_request) < MAX_OUTSTANDING_PER_LANE ;
 
 logic fifo_write_rrdata_enable, fifo_read_rrdata_enable;
-logic [DATA_WIDTH-1:0] fifo_rrdata_in, fifo_rrdata_out;
+logic [DATA_WIDTH-1:0] fifo_rrdata_in = m_axi_rdata; 
+logic [DATA_WIDTH-1:0] fifo_rrdata_out;
 logic fifo_rrdata_full,fifo_rrdata_empty;
 
 fifo #(
@@ -158,7 +159,7 @@ end
 always_comb begin
 fifo_write_rrdata_enable = 1'b0;
 
-if(m_axi_wvalid && !m_axi_wready && !fifo_rrdata_full) fifo_write_rrdata_enable = 1'b1;
+if(m_axi_rvalid && m_axi_rready && m_axi_wvalid && !m_axi_wready && !fifo_rrdata_full) fifo_write_rrdata_enable = 1'b1;
 
 end
 
@@ -238,6 +239,10 @@ wire request_t fifo_arrequest_reserved_out;
 always_comb begin
 fifo_write_arrequest_reserved_enable=1'b0;
 if(m_axi_arvalid && m_axi_arready && !fifo_arrequest_reserved_full && (num_ar_accepted>0)) fifo_write_arrequest_reserved_enable=1'b1;
+end
+always_comb begin
+fifo_read_arrequest_reserved_enable=1'b0;
+if(m_axi_rvalid && m_axi_rready && !fifo_arrequest_reserved_empty) fifo_read_arrequest_reserved_enable=1'b1;
 end
 
 logic request_t arrequest_current;
@@ -687,6 +692,30 @@ always_ff @(posedge clock or negedge reset_n) begin
 		
 		endcase
 
+		case(r_state):
+		IDLE: begin
+			if(num_ar_accepted>0) begin
+				if(m_axi_rvalid && m_axi_rready) begin
+					rdata_beat_counter<=rdata_beat_counter+1;
+					if(m_axi_rlast) begin
+						if(rdata_beat_counter != arrequest_current.len) //error
+						else r_state<= WAIT_FIFO_POP;
+					end
+					if(m_axi_wvalid && m_axi_wready) begin
+					
+					end
+				end
+			end
+		
+		
+		end
+	
+		WAIT_FIFO_POP: begin
+			r_state<= IDLE;
+			arrequest_current<= fifo_arrequest_reserved_out;
+		
+		end
+		
 		
 		case(aw_state): 
 
