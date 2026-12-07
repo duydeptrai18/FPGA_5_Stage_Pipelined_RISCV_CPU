@@ -134,32 +134,50 @@ logic fifo_write_rrdata_enable, fifo_read_rrdata_enable;
 logic [DATA_WIDTH-1:0] fifo_rrdata_in = m_axi_rdata; 
 logic [DATA_WIDTH-1:0] fifo_rrdata_out;
 logic fifo_rrdata_full,fifo_rrdata_empty;
-
+generate
+if(FIFO_DEPTH>0) begin: gen_rrdata_fifo
 fifo #(
 		.FIFO_DEPTH(FIFO_DEPTH),
 		.FIFO_DATA_SIZE(DATA_WIDTH)
 ) fifo_rrdata_unit(
-            	.clock(clock),
-            	.reset_n(reset_n),
-            	.write_enable(fifo_write_rrdata_enable),
-            	.read_enable(fifo_read_rrdata_enable),
-            	.write_data(fifo_rrdata_in),
-            	.read_data(fifo_rrdata_out),
-            	.fifo_full(fifo_rrdata_full),
-            	.fifo_empty(fifo_rrdata_empty)
+		.clock(clock),
+		.reset_n(reset_n),
+		.write_enable(fifo_write_rrdata_enable),
+		.read_enable(fifo_read_rrdata_enable),
+		.write_data(fifo_rrdata_in),
+		.read_data(fifo_rrdata_out),
+		.fifo_full(fifo_rrdata_full),
+		.fifo_empty(fifo_rrdata_empty)
 );
+endgenerate
 always_comb begin
 fifo_read_rrdata_enable = 1'b0;
 
-if(m_axi_wvalid && m_axi_wready && !fifo_rrdata_empty) fifo_read_rrdata_enable = 1'b1;
-
+if(num_aw_accepted>0) begin
+	if(!fifo_rrdata_empty) begin
+		if(w_state == IDLE && !m_axi_wvalid) fifo_read_rrdata_enable = 1'b1;
+		else if(w_state == HOLD_W_DATA && m_axi_wvalid && m_axi_wready) fifo_read_rrdata_enable = 1'b1;  
+	end 
 end
-
+end
 
 always_comb begin
 fifo_write_rrdata_enable = 1'b0;
 
-if(m_axi_rvalid && m_axi_rready && m_axi_wvalid && !m_axi_wready && !fifo_rrdata_full) fifo_write_rrdata_enable = 1'b1;
+if(m_axi_rvalid && m_axi_rready) begin
+	if(num_aw_accepted>0) begin
+		if(!fifo_rrdata_empty && !fifo_rrdata_full)fifo_write_rrdata_enable = 1'b1;
+		else if(fifo_rrdata_empty) begin
+			if(m_axi_wvalid && !m_axi_wready) fifo_write_rrdata_enable = 1'b1;
+			else if(!m_axi_wvalid) begin
+				if(w_state == WAIT_FIFO_POP) fifo_write_rrdata_enable = 1'b1;
+			end
+		end
+	end
+	else begin
+		fifo_write_rrdata_enable = 1'b1;
+	end
+end 
 
 end
 
@@ -383,7 +401,10 @@ always_ff @(posedge clock or negedge reset_n) begin
 		m_axi_bready  <= 1'b1;
 		m_axi_rready  <= 1'b1;
 
-		dma_state<=IDLE;
+		ar_state<=IDLE;
+		aw_state<=IDLE;
+		r_state<=IDLE;
+		w_state<=IDLE;
 
     end
 
@@ -699,7 +720,12 @@ always_ff @(posedge clock or negedge reset_n) begin
 					rdata_beat_counter<=rdata_beat_counter+1;
 					if(m_axi_rlast) begin
 						if(rdata_beat_counter != arrequest_current.len) //error
-						else r_state<= WAIT_FIFO_POP;
+						else begin 
+							rdata_beat_counter<='0;
+							r_state<= WAIT_FIFO_POP;
+							num_ar_accepted<=num_ar_accepted-1;
+							read_outs_counter<=read_outs_counter-1;	
+						end
 					end
 					if(m_axi_wvalid && m_axi_wready) begin
 					
@@ -712,10 +738,11 @@ always_ff @(posedge clock or negedge reset_n) begin
 	
 		WAIT_FIFO_POP: begin
 			r_state<= IDLE;
-			arrequest_current<= fifo_arrequest_reserved_out;
+			if(num_ar_accepted>0) arrequest_current<= fifo_arrequest_reserved_out;
 		
 		end
 		
+		endcase
 		
 		case(aw_state): 
 
@@ -727,16 +754,15 @@ always_ff @(posedge clock or negedge reset_n) begin
 		case(w_state): 
 
 		IDLE: begin
-			rrdata_valid <= 1'b0;
-			if(rrdata_valid) begin
-				m_axi_wvalid <=1'b1;
-				m_axi_wdata<= fifo_rrdata_out;
-				w_state<=HOLD_W_DATA;	
-			end
-			else if(m_axi_rvalid && m_axi_rready) begin
-				m_axi_wvalid <=1'b1;
-				m_axi_wdata<= m_axi_rdata;
-				w_state<=HOLD_W_DATA;
+			if(num_aw_accepted>0) begin
+				if(!fifo_rrdata_empty) begin
+					w_state<=WAIT_FIFO_POP;
+				end
+				else if(m_axi_rvalid && m_axi_rready) begin
+					m_axi_wvalid <=1'b1;
+					m_axi_wdata<= m_axi_rdata;
+					w_state<=HOLD_W_DATA;
+				end
 			end
 		end
 
@@ -744,7 +770,9 @@ always_ff @(posedge clock or negedge reset_n) begin
 			if(m_axi_wvalid && m_axi_wready) begin
 				m_axi_wvalid <=1'b0;
 				w_state<=IDLE;
-				if(!fifo_rrdata_empty) rrdata_valid <= 1'b1;
+				if(!fifo_rrdata_empty) begin
+					w_state<=WAIT_FIFO_POP;
+				end
 				else if(fifo_rrdata_empty) begin
 					if(m_axi_rvalid && m_axi_rready) begin
 						m_axi_wvalid <=1'b1;
@@ -753,6 +781,13 @@ always_ff @(posedge clock or negedge reset_n) begin
 					end
 				end
 			end
+		end
+		
+		WAIT_FIFO_POP: begin
+			w_state<=HOLD_W_DATA;
+			m_axi_wvalid <=1'b1;
+			m_axi_wdata<=fifo_rrdata_out;
+		
 		end
 		
 		
