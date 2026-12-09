@@ -10,6 +10,7 @@ module dma #(
     localparam int WSTRB_WIDTH     = DATA_WIDTH / 8,
     localparam int REQUEST_FIFO_WIDTH   = $bits(request_t),
 	 
+ 	 localparam logic FIFO_DATA_EXIST = FIFO_DEPTH>0,
 	 localparam logic FIFO_REQUEST_EXIST = MAX_OUTSTANDING_PER_LANE>1,
 	 localparam logic [1:0] BURST_FIXED = 2'b00,
 	 localparam logic [1:0] BURST_INCR  = 2'b01,
@@ -71,7 +72,7 @@ module dma #(
     input  logic                   m_axi_rlast,
     input  logic [ID_WIDTH-1:0]    m_axi_rid
 );
-
+//Check user parameter--------------------------------------------------------------------------------
 initial begin : check_parameters
         bit invalid_param;
         invalid_param = 1'b0;
@@ -110,28 +111,51 @@ initial begin : check_parameters
         if (invalid_param)
             $fatal(1, "Invalid DMA parameters");
 end
-//IDLE: state where read or write lane doesn't have any pending requests.
+
+//Define enum and packed varaiable----------------------------------------
 typedef enum logic [2:0]{
-	IDLE,
-    PUSH_RESERVED_REQUEST,
+IDLE,
+RESERVE_REQUEST,
+WAIT_FIFO_POP
 } ar_state_t
-ar_state_t ar_state;
+ar_state_t ar_state, ar_next_state;
 
 typedef enum logic [1:0]{
-	IDLE,
-   HOLD_W_DATA,
+IDLE,
+WAIT_FIFO_POP
+} r_state_t
+r_state_t r_state;
+
+typedef enum logic [1:0]{
+IDLE,
+HOLD_W_DATA,
+WAIT_FIFO_POP
 } w_state_t
 w_state_t w_state;
 
-dma_state_t dma_read_state, dma_write_state; 
-logic [(OUTSTANDING_WIDTH-1):0] write_outs_counter, read_outs_counter;
+typedef struct packed {
+     logic [ADDR_WIDTH-1:0]  addr,
+     logic [7:0]             len,        
+     logic [2:0]             size,       
+     logic [1:0]             burst,     
+     logic [ID_WIDTH-1:0]    id,
+     logic [2:0]             prot,
+} request_t
+
+
+
+//Read and write lane management--------------------------------------
+logic [(OUTSTANDING_WIDTH-1):0] write_outs_counter, read_outs_counter; //indicate the current number of outstanding request in each lane	
 wire write_lane_full = (write_outs_counter == MAX_OUTSTANDING_PER_LANE);
 wire read_lane_full  = (read_outs_counter == MAX_OUTSTANDING_PER_LANE);
+assign cpu_cmd_ready = (read_outs_counter+num_ar_burst) < MAX_OUTSTANDING_PER_LANE || (write_outs_counter+num_aw_burst) < MAX_OUTSTANDING_PER_LANE ;
 
-assign cpu_cmd_ready = (read_outs_counter+num_read_request) < MAX_OUTSTANDING_PER_LANE || (write_outs_counter+num_write_request) < MAX_OUTSTANDING_PER_LANE ;
+//FIFO: rrdata, arrequest, arrequest_reserved, awrequest, awrequest_reserved
 
+//rrdata FIFO:-------------------------------------------------
+logic [7:0] rdata_beat_counter;
 logic fifo_write_rrdata_enable, fifo_read_rrdata_enable;
-logic [DATA_WIDTH-1:0] fifo_rrdata_in = m_axi_rdata; 
+wire [DATA_WIDTH-1:0] fifo_rrdata_in = m_axi_rdata; 
 logic [DATA_WIDTH-1:0] fifo_rrdata_out;
 logic fifo_rrdata_full,fifo_rrdata_empty;
 generate
@@ -149,11 +173,17 @@ fifo #(
 		.fifo_full(fifo_rrdata_full),
 		.fifo_empty(fifo_rrdata_empty)
 );
+end
+else begin: gen_no_rrdata_fifo
+fifo_rrdata_out='0;
+fifo_rrdata_full=1'b1;
+fifo_rrdata_empty=1'b1;
+end
 endgenerate
+
 always_comb begin
 fifo_read_rrdata_enable = 1'b0;
-
-if(num_aw_accepted>0) begin
+if(num_aw_accepted>0 && FIFO_DATA_EXIST) begin
 	if(!fifo_rrdata_empty) begin
 		if(w_state == IDLE && !m_axi_wvalid) fifo_read_rrdata_enable = 1'b1;
 		else if(w_state == HOLD_W_DATA && m_axi_wvalid && m_axi_wready) fifo_read_rrdata_enable = 1'b1;  
@@ -163,8 +193,7 @@ end
 
 always_comb begin
 fifo_write_rrdata_enable = 1'b0;
-
-if(m_axi_rvalid && m_axi_rready) begin
+if(m_axi_rvalid && m_axi_rready && FIFO_DATA_EXIST) begin
 	if(num_aw_accepted>0) begin
 		if(!fifo_rrdata_empty && !fifo_rrdata_full)fifo_write_rrdata_enable = 1'b1;
 		else if(fifo_rrdata_empty) begin
@@ -178,41 +207,33 @@ if(m_axi_rvalid && m_axi_rready) begin
 		fifo_write_rrdata_enable = 1'b1;
 	end
 end 
-
 end
 
-
-typedef struct packed {
-     logic [ADDR_WIDTH-1:0]  addr,
-     logic [7:0]             len,        
-     logic [2:0]             size,       
-     logic [1:0]             burst,     
-     logic [ID_WIDTH-1:0]    id,
-     logic [2:0]             prot,
-} request_t
-
-wire fifo_read_arrequest_enable, fifo_write_arrequest_enable;
+//arrequest FIFO:------------------------------------------------------------
+logic [(MAX_BURST_WIDTH-1):0] num_ar_accepted;
+logic [(MAX_BURST_WIDTH-1):0] num_ar_counter; //index of writing the read requests into fifo
+request_t arrequest_current;
+logic fifo_read_arrequest_enable, fifo_write_arrequest_enable;
 logic fifo_arrequest_full, fifo_arrequest_empty;
-wire request_t fifo_arrequest_out;
-wire request_t fifo_arrequest_in;
+request_t fifo_arrequest_in, fifo_arrequest_out;
+
 always_comb begin
 fifo_read_arrequest_enable=1'b0;
-
-if(m_axi_arvalid && m_axi_arready && !fifo_arrequest_empty) fifo_read_arrequest_enable=1'b1;
-
+if(m_axi_arvalid && m_axi_arready && !fifo_arrequest_empty && FIFO_REQUEST_EXIST) fifo_read_arrequest_enable=1'b1;
 end
+
 always_comb begin
 fifo_write_arrequest_enable=1'b0;
-
-if((ar_state == RESERVE_REQUEST || ar_state == WAIT_FIFO_POP) && m_axi_arvalid && !m_axi_arready && !fifo_arrequest_full) fifo_write_arrequest_enable=1'b1;
-
+if((ar_state == RESERVE_REQUEST || ar_state == WAIT_FIFO_POP) && m_axi_arvalid && !m_axi_arready && !fifo_arrequest_full && FIFO_REQUEST_EXIST) fifo_write_arrequest_enable=1'b1;
 end
+
 always_comb begin
-	fifo_arrequest_in = '{ 
+fifo_arrequest_in = '{ 
 	addr:'0,
 	len: '0,
 	size:'0 , burst:'0 , id:'0 , prot:'0
-	};
+};
+if(FIFO_REQUEST_EXIST) begin
 if(num_ar_counter == 0) begin
 	if(num_ar_counter_temp == 1) 	fifo_arrequest_in = '{ 
 	addr:cpu_cmd_src_addr_temp,
@@ -238,32 +259,38 @@ else if(num_ar_counter < num_ar_counter_temp - 1'b1)
 	size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
 	};
 end
+end
 
-
+//awrequest FIFO:------------------------------------------------------------
 logic fifo_write_awrequest_enable,fifo_read_awrequest_enable;
 logic fifo_awrequest_full, fifo_awrequest_empty;	
-wire request_t fifo_awrequest_in= '{ 
+request_t fifo_awrequest_in= '{ 
 	addr: , len: , size: , burst: , id: , prot: 
 }; 
-wire request_t fifo_awrequest_out;
+request_t fifo_awrequest_out;
 
+
+
+//arrequest_reserved FIFO:------------------------------------------------------------
 logic fifo_write_arrequest_reserved_enable, fifo_read_arrequest_reserved_enable;
 logic fifo_arrequest_reserved_full, fifo_arrequest_reserved_empty;
-wire request_t fifo_arrequest_reserved_in= '{ 
+request_t fifo_arrequest_reserved_in= '{ 
 	addr:m_axi_araddr , len:m_axi_arlen , size:m_axi_arsize ,
 	burst:m_axi_arburst , id:m_axi_arid , prot:m_axi_arprot 
 }; 
-wire request_t fifo_arrequest_reserved_out;
+request_t fifo_arrequest_reserved_out;
+
 always_comb begin
 fifo_write_arrequest_reserved_enable=1'b0;
-if(m_axi_arvalid && m_axi_arready && !fifo_arrequest_reserved_full && (num_ar_accepted>0)) fifo_write_arrequest_reserved_enable=1'b1;
-end
-always_comb begin
-fifo_read_arrequest_reserved_enable=1'b0;
-if(m_axi_rvalid && m_axi_rready && !fifo_arrequest_reserved_empty) fifo_read_arrequest_reserved_enable=1'b1;
+if(FIFO_REQUEST_EXIST && m_axi_arvalid && m_axi_arready && !fifo_arrequest_reserved_full && (num_ar_accepted>0)) fifo_write_arrequest_reserved_enable=1'b1;
 end
 
-logic request_t arrequest_current;
+always_comb begin
+fifo_read_arrequest_reserved_enable=1'b0;
+if(FIFO_REQUEST_EXIST && m_axi_rvalid && m_axi_rready && !fifo_arrequest_reserved_empty) fifo_read_arrequest_reserved_enable=1'b1;
+end
+
+//generate FIFO:------------------------------------------------------------
 generate
 if(FIFO_REQUEST_EXIST)begin: gen_request_fifo
 	fifo #(
@@ -305,7 +332,7 @@ if(FIFO_REQUEST_EXIST)begin: gen_request_fifo
 					.fifo_full(fifo_awrequest_full),
 					.fifo_empty(fifo_awrequest_empty)
 	);
-	fifo #(
+	/*fifo #(
 		.FIFO_DEPTH(MAX_OUTSTANDING_PER_LANE-1),
 		.FIFO_DATA_SIZE(2)
 	)fifo_error_unit(
@@ -317,30 +344,56 @@ if(FIFO_REQUEST_EXIST)begin: gen_request_fifo
 					.read_data(fifo_error_out),
 					.fifo_full(fifo_error_full),
 					.fifo_empty(fifo_error_empty)
-	);	
+	);	*/
+
+end
+else begin: gen_no_request_fifo
+//arrequest:
+assign fifo_arrequest_out = '0;
+assign fifo_arrequest_full = 1'b1;
+assign fifo_arrequest_empty = 1'b1;
+
+//arrequest_reserved:
+assign fifo_arrequest_reserved_out = '0;
+assign fifo_arrequest_reserved_full = 1'b1;
+assign fifo_arrequest_reserved_empty = 1'b1;
+
+//awrequest:
+assign fifo_awrequest_out = '0;
+assign fifo_awrequest_full = 1'b1;
+assign fifo_awrequest_empty = 1'b1;
 end
 endgenerate
  
+//calculate number of bursts in read and write lanes for each cpu request
 logic [(MAX_BURST_WIDTH-1):0] num_ar_burst;
 logic [(MAX_BURST_WIDTH-1):0] num_aw_burst;
-logic [ADDR_WIDTH:0] end_read_addr;
-logic [ADDR_WIDTH:0] end_write_addr;
+logic [ADDR_WIDTH:0] end_araddr;
+logic [ADDR_WIDTH:0] end_awaddr;
 logic request_out_of_range;
 logic exceed_max_burst;
 logic [3:0] src_addr_block_position;
 logic [3:0] dst_addr_block_position;
+
+logic [(ADDR_WIDTH-1):0] cpu_cmd_src_addr_temp;
+logic [3:0] src_addr_block_position_temp;
+logic [ADDR_WIDTH:0] end_araddr_temp;
+logic [(MAX_BURST_WIDTH-1):0] num_ar_burst_temp;
+
+
 always_comb begin
-	end_read_addr = {1'b0,cpu_cmd_src_addr}+{1'b0,cpu_cmd_byte_count};
-	end_write_addr = {1'b0,cpu_cmd_dst_addr}+{1'b0,cpu_cmd_byte_count};
+	end_araddr = {1'b0,cpu_cmd_src_addr}+{1'b0,cpu_cmd_byte_count};
+	end_awaddr = {1'b0,cpu_cmd_dst_addr}+{1'b0,cpu_cmd_byte_count};
 	src_addr_block_position= $floor(cpu_cmd_src_addr/4096); //block 0 means from byte 0 to byte 4095.
 	num_ar_burst=$floor((cpu_cmd_src_addr+cpu_cmd_byte_count)/4096) - $floor(cpu_cmd_src_addr/4096) + 1;
 	dst_addr_block_position= $floor(cpu_cmd_dst_addr/4096); //block 0 means from byte 0 to byte 4095.
 	num_aw_burst=$floor((cpu_cmd_dst_addr+cpu_cmd_byte_count)/4096) - $floor(cpu_cmd_dst_addr/4096) + 1;
 	
-	request_out_of_range = cpu_cmd_src_addr<BASE_ADDRESS || cpu_cmd_src_addr>LAST_ADDRESS || cpu_cmd_dst_addr<BASE_ADDRESS || cpu_cmd_dst_addr>LAST_ADDRESS || end_read_addr>LAST_ADDRESS || end_write_addr>LAST_ADDRESS;
+	request_out_of_range = cpu_cmd_src_addr<BASE_ADDRESS || cpu_cmd_src_addr>LAST_ADDRESS || cpu_cmd_dst_addr<BASE_ADDRESS || cpu_cmd_dst_addr>LAST_ADDRESS || end_araddr>LAST_ADDRESS || end_awaddr>LAST_ADDRESS;
 	//exceed_max_burst = num_ar_burst>MAX_OUTSTANDING_PER_LANE || num_aw_burst>MAX_OUTSTANDING_PER_LANE;
 	
 end
+
 /*
 typedef enum logic [1:0]{
 	OK,
@@ -372,6 +425,8 @@ always_ff @(posedge clock or negedge reset_n) begin
 
 		// CPU command
 		cpu_cmd_ready <= 1'b1;
+		cpu_cmd_result_valid<=1'b0;
+		cpu_cmd_result<=1'b0;
 
 		// AXI write address (AW)
 		m_axi_awvalid <= '0;
@@ -400,16 +455,33 @@ always_ff @(posedge clock or negedge reset_n) begin
 		// AXI write response (B) and read data (R)
 		m_axi_bready  <= 1'b1;
 		m_axi_rready  <= 1'b1;
-
+		
+		//state
 		ar_state<=IDLE;
-		aw_state<=IDLE;
+		//aw_state<=IDLE;
 		r_state<=IDLE;
 		w_state<=IDLE;
 
+		//Read and write lane management
+		write_outs_counter<='0;
+		read_outs_counter<='0;
+
+		arrequest_current<='0;
+
+		//temp variables when reserving ar request
+					cpu_cmd_src_addr_temp <= '0;
+					src_addr_block_position_temp <= '0;
+					end_araddr_temp <= '0;
+					num_ar_burst_temp<='0;	
+					num_ar_counter <='0;
+				num_ar_accepted<='0;
+
+		//read state
+		rdata_beat_counter<='0;
+
+
     end
 
-//only turn off cpu read when read lane is full
-//when fifo data is full, 
 	 else begin
 		
 		case(ar_state):
