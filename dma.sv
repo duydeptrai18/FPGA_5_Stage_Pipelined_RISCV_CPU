@@ -17,7 +17,7 @@ module dma #(
 	 localparam logic [1:0] BURST_FIXED = 2'b00,
 	 localparam logic [1:0] BURST_INCR  = 2'b01,
 	 localparam logic [1:0] BURST_WRAP  = 2'b10,
-     localparam int MAX_BURST_WIDTH = $clog2($floor(LAST_ADDRESS/4096) - $floor(BASE_ADDRESS/4096) + 1)
+	 localparam int MAX_BURST_WIDTH = $clog2(LAST_ADDRESS/4096 - BASE_ADDRESS/4096 + 2)
 
 )(
     // Clock and reset
@@ -152,7 +152,7 @@ logic [ADDR_WIDTH:0] end_araddr;
 logic [ADDR_WIDTH:0] end_araddr_temp;
 logic [ADDR_WIDTH:0] end_awaddr;
 logic request_out_of_range;
-logic exceed_max_burst;
+//logic exceed_max_burst;
 logic [3:0] src_addr_block_position;
 logic [3:0] dst_addr_block_position;
 
@@ -164,10 +164,10 @@ logic [(MAX_BURST_WIDTH-1):0] num_ar_burst_temp;
 always_comb begin
 	end_araddr = {1'b0,cpu_cmd_src_addr}+{1'b0,cpu_cmd_byte_count};
 	end_awaddr = {1'b0,cpu_cmd_dst_addr}+{1'b0,cpu_cmd_byte_count};
-	src_addr_block_position= $floor(cpu_cmd_src_addr/4096); //block 0 means from byte 0 to byte 4095.
-	num_ar_burst=$floor((cpu_cmd_src_addr+cpu_cmd_byte_count)/4096) - $floor(cpu_cmd_src_addr/4096) + 1;
-	dst_addr_block_position= $floor(cpu_cmd_dst_addr/4096); //block 0 means from byte 0 to byte 4095.
-	num_aw_burst=$floor((cpu_cmd_dst_addr+cpu_cmd_byte_count)/4096) - $floor(cpu_cmd_dst_addr/4096) + 1;
+	src_addr_block_position= cpu_cmd_src_addr/4096; //block 0 means from byte 0 to byte 4095.
+	num_ar_burst= (cpu_cmd_src_addr+cpu_cmd_byte_count)/4096 - (cpu_cmd_src_addr/4096) + 1;
+	dst_addr_block_position= cpu_cmd_dst_addr/4096; //block 0 means from byte 0 to byte 4095.
+	num_aw_burst=(cpu_cmd_dst_addr+cpu_cmd_byte_count)/4096 - (cpu_cmd_dst_addr/4096) + 1;
 	
 	request_out_of_range = cpu_cmd_src_addr<BASE_ADDRESS || cpu_cmd_src_addr>LAST_ADDRESS || cpu_cmd_dst_addr<BASE_ADDRESS || cpu_cmd_dst_addr>LAST_ADDRESS || end_araddr>LAST_ADDRESS || end_awaddr>LAST_ADDRESS;
 	//exceed_max_burst = num_ar_burst>MAX_OUTSTANDING_PER_LANE || num_aw_burst>MAX_OUTSTANDING_PER_LANE;
@@ -178,8 +178,8 @@ end
 logic [(OUTSTANDING_WIDTH-1):0] write_outs_counter, read_outs_counter; //indicate the current number of outstanding request in each lane	
 wire write_lane_full = (write_outs_counter == MAX_OUTSTANDING_PER_LANE);
 wire read_lane_full  = (read_outs_counter == MAX_OUTSTANDING_PER_LANE);
-assign cpu_cmd_ready = (read_outs_counter+num_ar_burst) < MAX_OUTSTANDING_PER_LANE || (write_outs_counter+num_aw_burst) < MAX_OUTSTANDING_PER_LANE ;
-
+assign cpu_cmd_ready = reset_n && ((read_outs_counter  + num_ar_burst) <= MAX_OUTSTANDING_PER_LANE) &&
+((write_outs_counter + num_aw_burst) <= MAX_OUTSTANDING_PER_LANE);
 
 
 
@@ -219,14 +219,14 @@ if(num_ar_counter == 0) begin
 	};
 	else if(num_ar_burst_temp > 1)	fifo_arrequest_in = '{ 
 	addr:cpu_cmd_src_addr_temp,
-	len: ((($floor(cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr) /WSTRB_WIDTH) -1,
+	len: ((((cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr) /WSTRB_WIDTH) -1,
 	size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
 	};
 end
 else if(num_ar_counter == num_ar_burst_temp - 1'b1)
 	fifo_arrequest_in = '{ 
 	addr:4096 * (src_addr_block_position_temp + num_ar_counter),
-	len: $ceil((end_addr_temp-(4096 * (src_addr_block_position_temp+num_ar_counter)))/WSTRB_WIDTH) -1'd1,
+	len: $ceil((end_araddr_temp-(4096 * (src_addr_block_position_temp+num_ar_counter)))/WSTRB_WIDTH) -1'd1,
 	size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
 	};
 else if(num_ar_counter < num_ar_burst_temp - 1'b1) 
@@ -430,7 +430,6 @@ always_ff @(posedge clock or negedge reset_n) begin
     if (!reset_n) begin
 
 		// CPU command
-		cpu_cmd_ready <= 1'b1;
 		cpu_cmd_result_valid<=1'b0;
 		cpu_cmd_result<=1'b0;
 
@@ -588,7 +587,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 			*/
 //------------------------------------------------------------
 			if(!FIFO_REQUEST_EXIST) begin
-				if(cpu_cmd_valid && cpu_cmd_ready && !exceed_max_burst) begin
+				if(cpu_cmd_valid && cpu_cmd_ready) begin
 					m_axi_arvalid<=1'b1;
 					m_axi_araddr <= cpu_cmd_src_addr;
 					m_axi_arsize<=MAX_SIZE;
@@ -598,6 +597,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 				end
 				
 				else if(m_axi_arvalid && m_axi_arready) begin
+					num_ar_accepted<=num_ar_accepted+1;
 					arrequest_current<= '{ 
 					addr:m_axi_araddr , len:m_axi_arlen , size:m_axi_arsize ,
 					burst:m_axi_arburst , id:m_axi_arid , prot:m_axi_arprot 
@@ -605,11 +605,11 @@ always_ff @(posedge clock or negedge reset_n) begin
 					m_axi_arvalid<=1'b0;
 				
 				end
-			
+				
 			end
 
 			else if(fifo_arrequest_empty) begin //if no more request in fifo
-				if(cpu_cmd_valid && cpu_cmd_ready && !exceed_max_burst) begin //if cpu request comes this cycle
+				if(cpu_cmd_valid && cpu_cmd_ready) begin //if cpu request comes this cycle
 					cpu_cmd_src_addr_temp <= cpu_cmd_src_addr;
 					src_addr_block_position_temp <= src_addr_block_position;
 					end_araddr_temp <= end_araddr;
@@ -641,7 +641,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 
 						if(num_ar_burst>1) begin
 						
-							m_axi_arlen<= ((($floor(cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr) /WSTRB_WIDTH) -1; 
+							m_axi_arlen<= ((((cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr) /WSTRB_WIDTH) -1; 
 							num_ar_counter <=1;
 							ar_state<=AR_RESERVE_REQUEST;
 						end
@@ -665,13 +665,13 @@ always_ff @(posedge clock or negedge reset_n) begin
 							////stay in IDLE
 					//end
 				end
-
+				
 			end
 
 
 			else if(!fifo_arrequest_empty) begin
 
-				if(cpu_cmd_valid && cpu_cmd_ready && !exceed_max_burst) begin //if cpu request comes this cycle
+				if(cpu_cmd_valid && cpu_cmd_ready) begin //if cpu request comes this cycle
 					src_addr_block_position_temp <= src_addr_block_position;
 					end_araddr_temp <= end_araddr;
 					num_ar_burst_temp<=num_ar_burst;
@@ -718,6 +718,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 					end
 
 				end
+				
 			end
 		end
 
@@ -742,13 +743,13 @@ always_ff @(posedge clock or negedge reset_n) begin
 
 					if(num_ar_counter==0)begin
 						if(num_ar_burst_temp==1)  m_axi_arlen<=(cpu_cmd_byte_count/WSTRB_WIDTH)-1;
-						else if(num_ar_burst_temp>1) m_axi_arlen<= ((($floor(cpu_cmd_src_addr_temp/4096)+1)*4096 - cpu_cmd_src_addr_temp) /WSTRB_WIDTH) -1; 
+						else if(num_ar_burst_temp>1) m_axi_arlen<= ((((cpu_cmd_src_addr_temp/4096)+1)*4096 - cpu_cmd_src_addr_temp) /WSTRB_WIDTH) -1; 
 						m_axi_araddr <=cpu_cmd_src_addr_temp;
 					end
 					else begin
 						m_axi_arlen<= 4096/WSTRB_WIDTH -1'd1;//send whole block
 						m_axi_araddr <= 4096 * (src_addr_block_position_temp+num_ar_counter);
-						if(num_ar_counter==num_ar_burst_temp-1) m_axi_arlen<= $ceil((end_addr_temp-(4096 * (src_addr_block_position_temp+num_ar_counter)))/WSTRB_WIDTH) -1'd1;//send last address - closest lower multiple of 4096
+						if(num_ar_counter==num_ar_burst_temp-1) m_axi_arlen<= $ceil((end_araddr_temp-(4096 * (src_addr_block_position_temp+num_ar_counter)))/WSTRB_WIDTH) -1'd1;//send last address - closest lower multiple of 4096
 					end
 					
 				end
@@ -799,7 +800,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 					rdata_beat_counter<=rdata_beat_counter+1;
 					if(m_axi_rlast) begin
 						if(rdata_beat_counter != arrequest_current.len) begin 
-						
+							
 						end//error
 						else begin 
 							rdata_beat_counter<='0;

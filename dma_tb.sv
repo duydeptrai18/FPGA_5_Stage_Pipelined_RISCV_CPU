@@ -1,67 +1,80 @@
 module dma_tb;
+localparam  int ADDR_WIDTH      = 32;
+localparam  int DATA_WIDTH      = 32;
+localparam  int ID_WIDTH        = 3;
+localparam  int MAX_OUTSTANDING_PER_LANE = 1;
+localparam  int FIFO_DEPTH      = 16;
+localparam  int BASE_ADDRESS    = 0;
+localparam  int LAST_ADDRESS	  = 255;
 
-localparam int ADDR_WIDTH               = 32;
-localparam int DATA_WIDTH               = 32;
-localparam int ID_WIDTH                 = 1;
-localparam int MAX_OUTSTANDING_PER_LANE = 3;
-localparam int FIFO_DEPTH               = 16;
-localparam int WSTRB_WIDTH              = DATA_WIDTH / 8;
+localparam int MAX_SIZE = $clog2(DATA_WIDTH/8);
+localparam int OUTSTANDING_WIDTH = $clog2(MAX_OUTSTANDING_PER_LANE+1);
+localparam int WSTRB_WIDTH     = DATA_WIDTH / 8;
+localparam int MEMORY_NOT_READY_CYCLES = 1;
+localparam int  MEMORY_LATENCY_CYCLES = 1;
 
+localparam logic FIFO_DATA_EXIST = FIFO_DEPTH>0;
+localparam logic FIFO_REQUEST_EXIST = MAX_OUTSTANDING_PER_LANE>1;
+localparam logic [1:0] BURST_FIXED = 2'b00;
+localparam logic [1:0] BURST_INCR  = 2'b01;
+localparam logic [1:0] BURST_WRAP  = 2'b10;
+localparam int MAX_BURST_WIDTH = $clog2(LAST_ADDRESS/4096 - BASE_ADDRESS/4096 + 2);
 integer errors;
+
+
 // Clock and reset
-logic                   clock;
-logic                   reset_n;
+logic                  clock;
+logic                  reset_n;
 
 // CPU command
-logic                   cpu_cmd_valid;
-logic                   cpu_cmd_ready;
+logic                  cpu_cmd_valid;
+logic                  cpu_cmd_ready;
 logic [ADDR_WIDTH-1:0]  cpu_cmd_src_addr;
 logic [ADDR_WIDTH-1:0]  cpu_cmd_dst_addr;
-logic [9:0]             cpu_cmd_beat_count;
-logic                   cpu_cmd_result_valid;
-logic                   cpu_cmd_result;
+logic [9:0]            cpu_cmd_byte_count;
+logic                  cpu_cmd_result_valid;
+logic                  cpu_cmd_result;
 
 // AXI write address (AW)
-logic                   m_axi_awvalid;
-logic                   m_axi_awready;
+logic                  m_axi_awvalid;
+logic                  m_axi_awready;
 logic [ADDR_WIDTH-1:0]  m_axi_awaddr;
-logic [7:0]             m_axi_awlen;
-logic [2:0]             m_axi_awsize;
-logic [1:0]             m_axi_awburst;
-logic [ID_WIDTH-1:0]    m_axi_awid;
-logic [2:0]             m_axi_awprot;
+logic [7:0]            m_axi_awlen;
+logic [2:0]            m_axi_awsize;
+logic [1:0]            m_axi_awburst;
+logic [ID_WIDTH-1:0]   m_axi_awid;
+logic [2:0]            m_axi_awprot;
 
 // AXI read address (AR)
-logic                   m_axi_arvalid;
-logic                   m_axi_arready;
+logic                  m_axi_arvalid;
+logic                  m_axi_arready;
 logic [ADDR_WIDTH-1:0]  m_axi_araddr;
-logic [7:0]             m_axi_arlen;
-logic [2:0]             m_axi_arsize;
-logic [1:0]             m_axi_arburst;
-logic [ID_WIDTH-1:0]    m_axi_arid;
-logic [2:0]             m_axi_arprot;
+logic [7:0]            m_axi_arlen;
+logic [2:0]            m_axi_arsize;
+logic [1:0]            m_axi_arburst;
+logic [ID_WIDTH-1:0]   m_axi_arid;
+logic [2:0]            m_axi_arprot;
 
 // AXI write data (W)
-logic                   m_axi_wvalid;
-logic                   m_axi_wready;
+logic                  m_axi_wvalid;
+logic                  m_axi_wready;
 logic [DATA_WIDTH-1:0]  m_axi_wdata;
 logic [WSTRB_WIDTH-1:0] m_axi_wstrb;
-logic                   m_axi_wlast;
+logic                  m_axi_wlast;
 
 // AXI write response (B)
-logic                   m_axi_bvalid;
-logic                   m_axi_bready;
-logic [1:0]             m_axi_bresp;
-logic [ID_WIDTH-1:0]    m_axi_bid;
+logic                  m_axi_bvalid;
+logic                  m_axi_bready;
+logic [1:0]            m_axi_bresp;
+logic [ID_WIDTH-1:0]   m_axi_bid;
 
 // AXI read data (R)
-logic                   m_axi_rvalid;
-logic                   m_axi_rready;
+logic                  m_axi_rvalid;
+logic                  m_axi_rready;
 logic [DATA_WIDTH-1:0]  m_axi_rdata;
-logic [1:0]             m_axi_rresp;
-logic                   m_axi_rlast;
-logic [ID_WIDTH-1:0]    m_axi_rid;
-
+logic [1:0]            m_axi_rresp;
+logic                  m_axi_rlast;
+logic [ID_WIDTH-1:0]   m_axi_rid;
 dma #(
     .ADDR_WIDTH               (ADDR_WIDTH),
     .DATA_WIDTH               (DATA_WIDTH),
@@ -78,7 +91,7 @@ dma #(
     .cpu_cmd_ready        (cpu_cmd_ready),
     .cpu_cmd_src_addr     (cpu_cmd_src_addr),
     .cpu_cmd_dst_addr     (cpu_cmd_dst_addr),
-    .cpu_cmd_beat_count   (cpu_cmd_beat_count),
+    .cpu_cmd_byte_count   (cpu_cmd_byte_count),
     .cpu_cmd_result_valid (cpu_cmd_result_valid),
     .cpu_cmd_result       (cpu_cmd_result),
 
@@ -123,62 +136,7 @@ dma #(
     .m_axi_rlast          (m_axi_rlast),
     .m_axi_rid            (m_axi_rid)
 );
-task automatic check_ar_state(input logic [2:0] expected);
-    if (dma_dut.ar_state !== expected) begin
-        errors++;
-        $display("FAIL %m: ar_state expected %b, got %b",
-                 expected, dma_dut.ar_state);
-    end else begin
-        $display("PASS %m: ar_state = %b", dma_dut.ar_state);
-    end
-endtask
-
-task automatic check_ar_next_state(input logic [2:0] expected);
-    if (dma_dut.ar_next_state !== expected) begin
-        errors++;
-        $display("FAIL %m: ar_next_state expected %b, got %b",
-                 expected, dma_dut.ar_next_state);
-    end else begin
-        $display("PASS %m: ar_next_state = %b", dma_dut.ar_next_state);
-    end
-endtask
-
-task automatic check_r_state(input logic [1:0] expected);
-    if (dma_dut.r_state !== expected) begin
-        errors++;
-        $display("FAIL %m: r_state expected %b, got %b",
-                 expected, dma_dut.r_state);
-    end else begin
-        $display("PASS %m: r_state = %b", dma_dut.r_state);
-    end
-endtask
-
-task automatic check_w_state(input logic [1:0] expected);
-    if (dma_dut.w_state !== expected) begin
-        errors++;
-        $display("FAIL %m: w_state expected %b, got %b",
-                 expected, dma_dut.w_state);
-    end else begin
-        $display("PASS %m: w_state = %b", dma_dut.w_state);
-    end
-endtask
-
-task automatic check_fifo_rrdata_memory(
-    input int unsigned memory_index,
-    input logic [DATA_WIDTH-1:0] expected
-);
-    logic [DATA_WIDTH-1:0] actual;
-
-    actual = dma_dut.gen_fifo.fifo_rrdata_unit.memory[memory_index];
-
-    if (actual !== expected) begin
-        errors++;
-        $display("FAIL %m: memory[%0d] expected 0x%0h, got 0x%0h",
-                 memory_index, expected, actual);
-    end else begin
-        $display("PASS %m: memory[%0d] = 0x%0h", memory_index, actual);
-    end
-endtask
+`include "dma_tasks.svh"
 
 initial begin
 #100000;
@@ -193,7 +151,7 @@ end
 task request_and_check(
     input  logic                   test_cpu_cmd_valid,
     input  logic [ADDR_WIDTH-1:0]  test_cpu_cmd_src_addr,
-    input  logic [9:0]             test_cpu_cmd_beat_count
+    input  logic [9:0]             test_cpu_cmd_byte_count
 
 );
 integer i,j; 
@@ -203,29 +161,35 @@ integer i,j;
 $display("Setting up cpu request this cycle");
 cpu_cmd_valid=test_cpu_cmd_valid;
 cpu_cmd_src_addr=test_cpu_cmd_src_addr;
-cpu_cmd_beat_count=test_cpu_cmd_beat_count;
-
+cpu_cmd_byte_count=test_cpu_cmd_byte_count;
+check_cpu_cmd_ready(1'b1);
 @(posedge clock);
 #1;
 $display("dma assert arvalid this cycle");
 cpu_cmd_valid='0;
 check_m_axi_arvalid(1'b1);
 
-for(int i = 0; i<memory_not_ready_cycles; i++) begin
+
+for(int i = 0; i<MEMORY_NOT_READY_CYCLES; i++) begin
 @(posedge clock);
 #1;
+check_m_axi_arvalid(1'b1);
 end
 $display("dma and memory handshake ar this cycle");
+m_axi_arready=1'b1;
+check_fifo_arrequest_empty(1'b1);
 
 @(posedge clock);
 #1;
 $display("Memory enter its first cycle of processing");
-check_num_ar_accepted(1);
+m_axi_arready=1'b0;
+check_num_ar_accepted({MAX_BURST_WIDTH{1'b1}});
 check_m_axi_arvalid(1'b0);
+check_ar_state(3'd0);
 
-for(int i =0; i<test_cpu_cmd_beat_count; i++) begin
+for(int i =0; i<((test_cpu_cmd_byte_count + WSTRB_WIDTH - 1)/ WSTRB_WIDTH); i++) begin
 
-	for(j = 0; j<memory_latency_cycles;j++) begin
+	for(j = 0; j<MEMORY_LATENCY_CYCLES;j++) begin
 		@(posedge clock);
 		#1;
 		m_axi_rvalid       = 1'b0;
@@ -235,27 +199,24 @@ for(int i =0; i<test_cpu_cmd_beat_count; i++) begin
 		$display("Memory present read data, beat: %0d",i);
 		m_axi_rvalid       = 1'b1;
 		m_axi_rdata        = i;
-		if(i==test_cpu_cmd_beat_count-1) m_axi_rlast        = 1'b1;
+		if(i==((test_cpu_cmd_byte_count + WSTRB_WIDTH - 1)/ WSTRB_WIDTH)-1) m_axi_rlast = 1'b1;
 		else m_axi_rlast        = 1'b0;
 		wait (m_axi_rready == 1'b1);
 		$display("dma accept read data");
+		//check_arrequest_current_len(0);
+		//check_rdata_beat_counter(0);
 
 end
 @(posedge clock);
 #1;
 $display("First cycle after read processing is done");
-check_num_ar_accepted(0);
-for(int i =0; i<test_cpu_cmd_beat_count; i++) begin
-check_fifo_rrdata_memory(i,i);
-#1;
-end
 m_axi_rvalid       = 1'b0;
 m_axi_rlast        = 1'b0;
-
-
-
-
-
+check_num_ar_accepted(0);
+for(int i =0; i<((test_cpu_cmd_byte_count + WSTRB_WIDTH - 1)/ WSTRB_WIDTH); i++) begin
+check_fifo_rrdata_memory(i,i);//because it is a fifo, change the index of fifo that correlates to current read position
+#1;
+end
 
 
 
@@ -269,7 +230,7 @@ reset_n            = '0;
 cpu_cmd_valid      = '0;
 cpu_cmd_src_addr   = '0;
 cpu_cmd_dst_addr   = '0;
-cpu_cmd_beat_count = '0;
+cpu_cmd_byte_count = '0;
 
 // AXI write address (AW)
 m_axi_awready      = '0;
@@ -295,9 +256,23 @@ m_axi_rid          = '0;
 @(posedge clock);
 #1;
 reset_n            = 1'b1;
-m_axi_awready      = 1'b1;
-m_axi_arready      = 1'b1;
 
+/*task request_and_check(
+    input  logic                   test_cpu_cmd_valid,
+    input  logic [ADDR_WIDTH-1:0]  test_cpu_cmd_src_addr,
+    input  logic [9:0]             test_cpu_cmd_beat_count
+
+);*/
+
+request_and_check(1'b1,'0,10'd4);
+request_and_check(1'b1,'0,10'd12);
+
+	 if (errors == 0)
+        $display("ALL dma_tb TESTS PASSED");
+    else
+        $display("%0d dma_tb TESTS FAILED", errors);
+
+    $finish;
 end
 
 
