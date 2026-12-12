@@ -13,7 +13,7 @@ localparam int WSTRB_WIDTH     = DATA_WIDTH / 8;
 localparam int MEMORY_NOT_READY_CYCLES = 1;
 localparam int  MEMORY_LATENCY_CYCLES = 1;
 
-localparam logic FIFO_DATA_EXIST = FIFO_DEPTH>0;
+
 localparam logic FIFO_REQUEST_EXIST = MAX_OUTSTANDING_PER_LANE>1;
 localparam logic [1:0] BURST_FIXED = 2'b00;
 localparam logic [1:0] BURST_INCR  = 2'b01;
@@ -138,6 +138,14 @@ dma #(
 );
 `include "dma_tasks.svh"
 
+typedef struct packed{
+	logic [31:0] addr;
+	logic [7:0] len;
+	logic [ID_WIDTH-1:0] id;
+}ar_request_t
+ar_request_t ar_request_queue[$];
+ar_request_t ar_request_pop;
+
 initial begin
 #100000;
 $fatal(1,"Timed out");
@@ -221,6 +229,71 @@ end
 
 
 endtask
+
+always begin
+if(m_axi_rvalid && m_axi_rready && m_axi_rlast) 
+			
+end
+
+always_ff @(posedge clock or negedge reset_n) begin
+	if(!reset_n) num_ar_accepted_memory <= 0;
+	else begin
+		if(m_axi_rvalid && m_axi_rready && m_axi_rlast) begin
+			num_ar_accepted_memory <= num_ar_accepted_memory-1;
+		
+		end
+	end
+
+end
+
+always_ff @(posedge clock or negedge reset_n) begin
+	if(!reset_n) num_ar_accepted_memory <= 0;
+	else begin
+		case({m_axi_arvalid && m_axi_arready,m_axi_rvalid && m_axi_rready && m_axi_rlast})
+	
+		2'b00:
+		2'b01: begin 
+			num_ar_accepted_memory <= num_ar_accepted_memory-1 ;
+			if(num_ar_accepted_memory>1) current_ar <= ar_request_queue.pop_front();
+		end
+		2'b10: begin 
+			num_ar_accepted_memory <= num_ar_accepted_memory+1 ;
+			if(num_ar_accepted_memory==0) current_ar <= '{addr:m_axi_araddr
+			,len:m_axi_arlen,id:m_axi_arid};
+			else begin ar_request_queue.push_back('{addr:m_axi_araddr
+			,len:m_axi_arlen,id:m_axi_arid} );		
+				current_request			
+		end
+		2'b11: begin
+			if(num_ar_accepted_memory==1) current_ar <= '{addr:m_axi_araddr
+			,len:m_axi_arlen,id:m_axi_arid};
+			else begin ar_request_queue.push_back('{addr:m_axi_araddr
+			,len:m_axi_arlen,id:m_axi_arid} );		
+				current_request
+			end
+		
+		end
+	
+		if(m_axi_arvalid && m_axi_arready) begin
+			if(num_ar_accepted_memory==0) current_ar <= '{addr:m_axi_araddr
+			,len:m_axi_arlen,id:m_axi_arid}; 
+			else ar_request_queue.push_back('{addr:m_axi_araddr
+			,len:m_axi_arlen,id:m_axi_arid} ); 
+			num_ar_accepted_memory <= num_ar_accepted_memory+1;
+		
+		end
+	end
+end
+
+initial begin
+	forever begin
+		wait(
+	
+	
+	end
+
+
+end
 
 initial begin
 errors = 0;
