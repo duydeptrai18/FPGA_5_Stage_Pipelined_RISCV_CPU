@@ -6,7 +6,7 @@ localparam  int MAX_OUTSTANDING_PER_LANE = 1;
 localparam  int FIFO_DEPTH      = 16;
 localparam  int BASE_ADDRESS    = 0;
 localparam  int LAST_ADDRESS	  = 255;
-
+localparam int FIFO_WIDTH = $clog2(FIFO_DEPTH);
 localparam int MAX_SIZE = $clog2(DATA_WIDTH/8);
 localparam int OUTSTANDING_WIDTH = $clog2(MAX_OUTSTANDING_PER_LANE+1);
 localparam int WSTRB_WIDTH     = DATA_WIDTH / 8;
@@ -19,7 +19,7 @@ localparam logic [1:0] BURST_FIXED = 2'b00;
 localparam logic [1:0] BURST_INCR  = 2'b01;
 localparam logic [1:0] BURST_WRAP  = 2'b10;
 localparam int MAX_BURST_WIDTH = $clog2(LAST_ADDRESS/4096 - BASE_ADDRESS/4096 + 2);
-integer errors;
+integer errors,i,j;
 
 
 // Clock and reset
@@ -75,6 +75,12 @@ logic [DATA_WIDTH-1:0]  m_axi_rdata;
 logic [1:0]            m_axi_rresp;
 logic                  m_axi_rlast;
 logic [ID_WIDTH-1:0]   m_axi_rid;
+
+//debug variables
+logic [OUTSTANDING_WIDTH-1:0] num_ar_accepted_memory;
+logic [FIFO_WIDTH-1:0] read_fifo_index; 
+logic [31:0] cycle_count;
+
 dma #(
     .ADDR_WIDTH               (ADDR_WIDTH),
     .DATA_WIDTH               (DATA_WIDTH),
@@ -136,15 +142,17 @@ dma #(
     .m_axi_rlast          (m_axi_rlast),
     .m_axi_rid            (m_axi_rid)
 );
-`include "dma_tasks.svh"
+`include "dma_tasks_tb.svh"
+`include "dma_assertions_tb.svh"
+
 
 typedef struct packed{
 	logic [31:0] addr;
 	logic [7:0] len;
 	logic [ID_WIDTH-1:0] id;
-}ar_request_t
+}ar_request_t;
 ar_request_t ar_request_queue[$];
-ar_request_t ar_request_pop;
+ar_request_t current_ar;
 
 initial begin
 #100000;
@@ -156,102 +164,42 @@ clock=1'b0;
 forever #5 clock=~clock;
 end
 
-task request_and_check(
+
+task cpu_read_request_dma(
     input  logic                   test_cpu_cmd_valid,
     input  logic [ADDR_WIDTH-1:0]  test_cpu_cmd_src_addr,
     input  logic [9:0]             test_cpu_cmd_byte_count
-
+	
 );
-integer i,j; 
-
-@(negedge clock);
-#1;
-$display("Setting up cpu request this cycle");
-cpu_cmd_valid=test_cpu_cmd_valid;
-cpu_cmd_src_addr=test_cpu_cmd_src_addr;
-cpu_cmd_byte_count=test_cpu_cmd_byte_count;
-check_cpu_cmd_ready(1'b1);
-@(posedge clock);
-#1;
-$display("dma assert arvalid this cycle");
-cpu_cmd_valid='0;
-check_m_axi_arvalid(1'b1);
-
-
-for(int i = 0; i<MEMORY_NOT_READY_CYCLES; i++) begin
-@(posedge clock);
-#1;
-check_m_axi_arvalid(1'b1);
-end
-$display("dma and memory handshake ar this cycle");
-m_axi_arready=1'b1;
-check_fifo_arrequest_empty(1'b1);
-
-@(posedge clock);
-#1;
-$display("Memory enter its first cycle of processing");
-m_axi_arready=1'b0;
-check_num_ar_accepted({MAX_BURST_WIDTH{1'b1}});
-check_m_axi_arvalid(1'b0);
-check_ar_state(3'd0);
-
-for(int i =0; i<((test_cpu_cmd_byte_count + WSTRB_WIDTH - 1)/ WSTRB_WIDTH); i++) begin
-
-	for(j = 0; j<MEMORY_LATENCY_CYCLES;j++) begin
-		@(posedge clock);
-		#1;
-		m_axi_rvalid       = 1'b0;
-		$display("Memory processing, cycle: %0d, beat: %0d",j,i);
-
-	end
-		$display("Memory present read data, beat: %0d",i);
-		m_axi_rvalid       = 1'b1;
-		m_axi_rdata        = i;
-		if(i==((test_cpu_cmd_byte_count + WSTRB_WIDTH - 1)/ WSTRB_WIDTH)-1) m_axi_rlast = 1'b1;
-		else m_axi_rlast        = 1'b0;
-		wait (m_axi_rready == 1'b1);
-		$display("dma accept read data");
-		//check_arrequest_current_len(0);
-		//check_rdata_beat_counter(0);
-
-end
-@(posedge clock);
-#1;
-$display("First cycle after read processing is done");
-m_axi_rvalid       = 1'b0;
-m_axi_rlast        = 1'b0;
-check_num_ar_accepted(0);
-for(int i =0; i<((test_cpu_cmd_byte_count + WSTRB_WIDTH - 1)/ WSTRB_WIDTH); i++) begin
-check_fifo_rrdata_memory(i,i);//because it is a fifo, change the index of fifo that correlates to current read position
-#1;
-end
-
-
+	@(negedge clock);
+	#1;
+	$display("Setting up cpu request this cycle: %0d",cycle_count);
+	cpu_cmd_valid=test_cpu_cmd_valid;
+	cpu_cmd_src_addr=test_cpu_cmd_src_addr;
+	cpu_cmd_byte_count=test_cpu_cmd_byte_count;
+	wait(cpu_cmd_ready==1);
+	$display("dma accepts cpu request, cycle: %0d",cycle_count);
+	@(posedge clock);
+	#1;	
+	cpu_cmd_valid='0;
 
 endtask
 
-always begin
-if(m_axi_rvalid && m_axi_rready && m_axi_rlast) 
-			
-end
 
 always_ff @(posedge clock or negedge reset_n) begin
-	if(!reset_n) num_ar_accepted_memory <= 0;
-	else begin
-		if(m_axi_rvalid && m_axi_rready && m_axi_rlast) begin
-			num_ar_accepted_memory <= num_ar_accepted_memory-1;
-		
-		end
+	if(!reset_n) read_fifo_index <= '0;
+	else if(m_axi_rvalid && m_axi_rready) read_fifo_index<=read_fifo_index+1;
+end
+always_ff @(posedge clock or negedge reset_n) begin
+	if(!reset_n) begin 
+		num_ar_accepted_memory <= 0;
+		cycle_count<='0;
 	end
-
-end
-
-always_ff @(posedge clock or negedge reset_n) begin
-	if(!reset_n) num_ar_accepted_memory <= 0;
 	else begin
+		cycle_count<=cycle_count+32'd1;
 		case({m_axi_arvalid && m_axi_arready,m_axi_rvalid && m_axi_rready && m_axi_rlast})
 	
-		2'b00:
+		2'b00: ;
 		2'b01: begin 
 			num_ar_accepted_memory <= num_ar_accepted_memory-1 ;
 			if(num_ar_accepted_memory>1) current_ar <= ar_request_queue.pop_front();
@@ -260,41 +208,56 @@ always_ff @(posedge clock or negedge reset_n) begin
 			num_ar_accepted_memory <= num_ar_accepted_memory+1 ;
 			if(num_ar_accepted_memory==0) current_ar <= '{addr:m_axi_araddr
 			,len:m_axi_arlen,id:m_axi_arid};
-			else begin ar_request_queue.push_back('{addr:m_axi_araddr
-			,len:m_axi_arlen,id:m_axi_arid} );		
-				current_request			
-		end
-		2'b11: begin
-			if(num_ar_accepted_memory==1) current_ar <= '{addr:m_axi_araddr
-			,len:m_axi_arlen,id:m_axi_arid};
-			else begin ar_request_queue.push_back('{addr:m_axi_araddr
-			,len:m_axi_arlen,id:m_axi_arid} );		
-				current_request
-			end
-		
-		end
-	
-		if(m_axi_arvalid && m_axi_arready) begin
-			if(num_ar_accepted_memory==0) current_ar <= '{addr:m_axi_araddr
-			,len:m_axi_arlen,id:m_axi_arid}; 
 			else ar_request_queue.push_back('{addr:m_axi_araddr
-			,len:m_axi_arlen,id:m_axi_arid} ); 
-			num_ar_accepted_memory <= num_ar_accepted_memory+1;
-		
+			,len:m_axi_arlen,id:m_axi_arid} );									
 		end
+		2'b11: begin //push happens first before pop
+			ar_request_queue.push_back('{addr:m_axi_araddr
+			,len:m_axi_arlen,id:m_axi_arid} );
+			current_ar<=ar_request_queue.pop_front();
+		end
+		endcase
 	end
+end
+always_ff @(posedge clock) begin
+    if(cycle_count<16)begin $display("Cycle: %0d, num_ar_accepted: %0d",
+             cycle_count, dma_dut.num_ar_accepted);
+				 
+				 	$display("num_ar_accepted_memory:%0d",num_ar_accepted_memory);
+					end
 end
 
 initial begin
 	forever begin
-		wait(
+		wait(num_ar_accepted_memory>0);
 	
-	
+		for(int i=0;i<(current_ar.len+1);i=i+1) begin 
+			for(j = 0; j<MEMORY_LATENCY_CYCLES;j++) begin
+				@(posedge clock);
+				#1;
+				m_axi_rvalid       = 1'b0;
+				$display("Memory processing, cycle: %0d, beat: %0d",cycle_count,i);
+			end
+			$display("Memory present read data, beat: %0d",i);
+			m_axi_rvalid       = 1'b1;
+			m_axi_rdata        = current_ar.addr+i;
+			if(i==current_ar.len) m_axi_rlast = 1'b1;
+			else m_axi_rlast = 1'b0;
+			wait (m_axi_rready == 1'b1);
+			$display("dma accept read data, cycle:%0d", cycle_count);		
+		end	
+		@(posedge clock);
+		#1;
+		m_axi_rvalid = 1'b0;
+		m_axi_rlast = 1'b0;
+		$display("cycle:%0d, fifo_index: %d, ar.len:%0d, rlast:%0d",cycle_count,read_fifo_index,current_ar.len,m_axi_rlast);
+		for(int i =0 ;i<(current_ar.len+1) ;i=i+1)begin
+			check_fifo_rrdata_memory(read_fifo_index-(current_ar.len+1)+i,current_ar.addr+i);
+		end
 	end
-
-
 end
 
+assign m_axi_arready = reset_n && (num_ar_accepted_memory < MAX_OUTSTANDING_PER_LANE);
 initial begin
 errors = 0;
 reset_n            = '0;
@@ -309,7 +272,7 @@ cpu_cmd_byte_count = '0;
 m_axi_awready      = '0;
 
 // AXI read address (AR)
-m_axi_arready      = '0;
+//m_axi_arready      = '0;
 
 // AXI write data (W)
 m_axi_wready       = '0;
@@ -330,22 +293,22 @@ m_axi_rid          = '0;
 #1;
 reset_n            = 1'b1;
 
-/*task request_and_check(
+/*task cpu_read_request_dma(
     input  logic                   test_cpu_cmd_valid,
     input  logic [ADDR_WIDTH-1:0]  test_cpu_cmd_src_addr,
     input  logic [9:0]             test_cpu_cmd_beat_count
 
 );*/
-
-request_and_check(1'b1,'0,10'd4);
-request_and_check(1'b1,'0,10'd12);
+//do simulate_sv.do dma dma_tb
+cpu_read_request_dma(1'b1,'0,10'd4);
+cpu_read_request_dma(1'b1,'0,10'd12);
 
 	 if (errors == 0)
         $display("ALL dma_tb TESTS PASSED");
     else
         $display("%0d dma_tb TESTS FAILED", errors);
 
-    $finish;
+    //$finish;
 end
 
 

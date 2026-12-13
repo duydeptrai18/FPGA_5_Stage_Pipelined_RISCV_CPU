@@ -792,7 +792,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 		R_IDLE: begin
 			if(num_ar_accepted>0) begin
 				if(m_axi_rvalid && m_axi_rready) begin
-					rdata_beat_counter<=rdata_beat_counter+1;
+					rdata_beat_counter<=rdata_beat_counter+1'b1;
 					if(m_axi_rlast) begin
 						if(rdata_beat_counter != arrequest_current.len) begin 
 							
@@ -800,8 +800,8 @@ always_ff @(posedge clock or negedge reset_n) begin
 						else begin 
 							rdata_beat_counter<='0;
 							r_state<= R_WAIT_FIFO_POP;
-							num_ar_accepted<=num_ar_accepted-1;
-							read_outs_counter<=read_outs_counter-1;	
+							num_ar_accepted<=num_ar_accepted-1'b1;
+							read_outs_counter<=read_outs_counter-1'b1;	
 						end
 					end
 					if(m_axi_wvalid && m_axi_wready) begin
