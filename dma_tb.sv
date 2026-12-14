@@ -2,17 +2,16 @@ module dma_tb;
 localparam  int ADDR_WIDTH      = 32;
 localparam  int DATA_WIDTH      = 32;
 localparam  int ID_WIDTH        = 3;
-localparam  int MAX_OUTSTANDING_PER_LANE = 1;
+localparam  int MAX_OUTSTANDING_PER_LANE = 5;
 localparam  int FIFO_DEPTH      = 16;
-localparam  int BASE_ADDRESS    = 0;
-localparam  int LAST_ADDRESS	  = 255;
+localparam  int BASE_ADDRESS    = 4096-127;
+localparam  int LAST_ADDRESS	  = 4096+127;
 localparam int FIFO_WIDTH = $clog2(FIFO_DEPTH);
 localparam int MAX_SIZE = $clog2(DATA_WIDTH/8);
 localparam int OUTSTANDING_WIDTH = $clog2(MAX_OUTSTANDING_PER_LANE+1);
 localparam int WSTRB_WIDTH     = DATA_WIDTH / 8;
 localparam int MEMORY_NOT_READY_CYCLES = 1;
 localparam int  MEMORY_LATENCY_CYCLES = 1;
-
 
 localparam logic FIFO_REQUEST_EXIST = MAX_OUTSTANDING_PER_LANE>1;
 localparam logic [1:0] BURST_FIXED = 2'b00;
@@ -79,14 +78,16 @@ logic [ID_WIDTH-1:0]   m_axi_rid;
 //debug variables
 logic [OUTSTANDING_WIDTH-1:0] num_ar_accepted_memory;
 logic [FIFO_WIDTH-1:0] read_fifo_index; 
-logic [31:0] cycle_count;
+logic [31:0] cycle_count= 0;;
 
 dma #(
     .ADDR_WIDTH               (ADDR_WIDTH),
     .DATA_WIDTH               (DATA_WIDTH),
     .ID_WIDTH                 (ID_WIDTH),
     .MAX_OUTSTANDING_PER_LANE (MAX_OUTSTANDING_PER_LANE),
-    .FIFO_DEPTH               (FIFO_DEPTH)
+    .FIFO_DEPTH               (FIFO_DEPTH),
+	 .BASE_ADDRESS					(BASE_ADDRESS),
+	 .LAST_ADDRESS 				(LAST_ADDRESS)
 ) dma_dut (
     // Clock and reset
     .clock                (clock),
@@ -152,10 +153,10 @@ typedef struct packed{
 	logic [ID_WIDTH-1:0] id;
 }ar_request_t;
 ar_request_t ar_request_queue[$];
-ar_request_t current_ar;
+ar_request_t current_ar, past_ar;
 
 initial begin
-#100000;
+#1000;
 $fatal(1,"Timed out");
 end
 
@@ -192,11 +193,13 @@ always_ff @(posedge clock or negedge reset_n) begin
 end
 always_ff @(posedge clock or negedge reset_n) begin
 	if(!reset_n) begin 
+		
 		num_ar_accepted_memory <= 0;
-		cycle_count<='0;
+		
 	end
 	else begin
-		cycle_count<=cycle_count+32'd1;
+		
+		past_ar<=current_ar;
 		case({m_axi_arvalid && m_axi_arready,m_axi_rvalid && m_axi_rready && m_axi_rlast})
 	
 		2'b00: ;
@@ -220,39 +223,50 @@ always_ff @(posedge clock or negedge reset_n) begin
 	end
 end
 always_ff @(posedge clock) begin
-    if(cycle_count<16)begin $display("Cycle: %0d, num_ar_accepted: %0d",
-             cycle_count, dma_dut.num_ar_accepted);
+	 cycle_count<=cycle_count+32'd1;
+    if(reset_n && cycle_count<16)begin 
+		
+		$display("Cycle: %0d, dma_dut.num_ar_accepted: %0d", cycle_count, dma_dut.num_ar_accepted);
 				 
-				 	$display("num_ar_accepted_memory:%0d",num_ar_accepted_memory);
-					end
+		$display("Cycle: %0d, num_ar_accepted_memory:%0d",cycle_count,num_ar_accepted_memory);
+		$display("Cycle: %0d, dma_dut.read_outs_counter:%0d",cycle_count,dma_dut.read_outs_counter);
+		$display("Cycle: %0d, dma_dut.num_ar_burst:%0d",cycle_count,dma_dut.num_ar_burst);
+
+	end
+	
 end
 
 initial begin
 	forever begin
 		wait(num_ar_accepted_memory>0);
-	
+		$display("Beginning of memory behavior current_ar.len:%0d cycle:%0d",current_ar.len, cycle_count);
 		for(int i=0;i<(current_ar.len+1);i=i+1) begin 
 			for(j = 0; j<MEMORY_LATENCY_CYCLES;j++) begin
 				@(posedge clock);
 				#1;
 				m_axi_rvalid       = 1'b0;
-				$display("Memory processing, cycle: %0d, beat: %0d",cycle_count,i);
+				//$display("Memory processing, cycle: %0d, beat: %0d",cycle_count,i);
 			end
-			$display("Memory present read data, beat: %0d",i);
+			$display("Memory present read data, beat: %0d,cycle: %0d ",i,cycle_count);
 			m_axi_rvalid       = 1'b1;
 			m_axi_rdata        = current_ar.addr+i;
-			if(i==current_ar.len) m_axi_rlast = 1'b1;
+			if(i==current_ar.len) begin 
+				m_axi_rlast = 1'b1;
+				$display("Memory present rlast,cycle: %0d ",cycle_count);
+			end
 			else m_axi_rlast = 1'b0;
 			wait (m_axi_rready == 1'b1);
 			$display("dma accept read data, cycle:%0d", cycle_count);		
 		end	
+		$display("current_ar.len:%0d cycle:%0d",current_ar.len, cycle_count);
 		@(posedge clock);
 		#1;
 		m_axi_rvalid = 1'b0;
 		m_axi_rlast = 1'b0;
-		$display("cycle:%0d, fifo_index: %d, ar.len:%0d, rlast:%0d",cycle_count,read_fifo_index,current_ar.len,m_axi_rlast);
-		for(int i =0 ;i<(current_ar.len+1) ;i=i+1)begin
-			check_fifo_rrdata_memory(read_fifo_index-(current_ar.len+1)+i,current_ar.addr+i);
+		$display("cycle:%0d, fifo_index: %d, past_ar.len:%0d, rlast:%0d",cycle_count,read_fifo_index,past_ar.len,m_axi_rlast);
+		$display("current_ar.len:%0d cycle:%0d",current_ar.len, cycle_count);
+		for(int i =0 ;i<(past_ar.len+1) ;i=i+1)begin
+			check_fifo_rrdata_memory(read_fifo_index-(past_ar.len+1)+i,past_ar.addr+i);
 		end
 	end
 end
@@ -300,15 +314,21 @@ reset_n            = 1'b1;
 
 );*/
 //do simulate_sv.do dma dma_tb
-cpu_read_request_dma(1'b1,'0,10'd4);
-cpu_read_request_dma(1'b1,'0,10'd12);
-
+cpu_read_request_dma(1'b1, 32'd3969, 10'd4);
+cpu_read_request_dma(1'b1, 32'd3977, 10'd4);
+cpu_read_request_dma(1'b1, 32'd3985, 10'd4);
+cpu_read_request_dma(1'b1, 32'd3993, 10'd4);
+cpu_read_request_dma(1'b1, 32'd4001, 10'd4);
+//cpu_read_request_dma(1'b1,32'd230,10'd12);
+wait(dma_dut.read_outs_counter==0);
+@(posedge clock);
+#1;
 	 if (errors == 0)
         $display("ALL dma_tb TESTS PASSED");
     else
         $display("%0d dma_tb TESTS FAILED", errors);
 
-    //$finish;
+    $finish;
 end
 
 

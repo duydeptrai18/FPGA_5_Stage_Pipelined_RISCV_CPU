@@ -48,10 +48,10 @@ task automatic check_fifo_rrdata_memory(
 
     if (actual !== expected) begin
         errors++;
-        $display("FAIL %m: cycle:%0d, memory[%0d] expected 0x%0h, got 0x%0h",
+        $display("FAIL %m: cycle:%0d, memory[%0d] expected %0d, got %0d",
                  cycle_count, memory_index, expected, actual);
     end else begin
-        $display("PASS %m: cycle:%0d, memory[%0d] = 0x%0h", cycle_count, memory_index, actual);
+        $display("PASS %m: cycle:%0d, memory[%0d] = %0d", cycle_count, memory_index, actual);
     end
 endtask
 

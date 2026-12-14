@@ -1,3 +1,4 @@
+
 module dma #(
     parameter  int ADDR_WIDTH      = 32,
     parameter  int DATA_WIDTH      = 32,
@@ -186,7 +187,7 @@ assign cpu_cmd_ready = reset_n && ((read_outs_counter  + num_ar_burst) <= MAX_OU
 
 
 //arrequest FIFO:------------------------------------------------------------
-logic [(MAX_BURST_WIDTH-1):0] num_ar_accepted;
+logic [(OUTSTANDING_WIDTH-1):0] num_ar_accepted;
 logic [(MAX_BURST_WIDTH-1):0] ar_burst_counter; //index of writing the read requests into fifo
 request_t arrequest_current;
 logic fifo_read_arrequest_enable, fifo_write_arrequest_enable;
@@ -586,7 +587,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 					m_axi_arvalid<=1'b1;
 					m_axi_araddr <= cpu_cmd_src_addr;
 					m_axi_arsize<=MAX_SIZE;
-					m_axi_arlen<= (cpu_cmd_byte_count/WSTRB_WIDTH)-1;	
+					m_axi_arlen<= (cpu_cmd_byte_count+WSTRB_WIDTH-1)/WSTRB_WIDTH-1;	
 					read_outs_counter <= read_outs_counter + 1;		
 				
 				end
@@ -632,11 +633,11 @@ always_ff @(posedge clock or negedge reset_n) begin
 						m_axi_arvalid<=1'b1;
 						m_axi_araddr <= cpu_cmd_src_addr;
 						m_axi_arsize<=MAX_SIZE;
-						m_axi_arlen<= (cpu_cmd_byte_count/WSTRB_WIDTH)-1; 
+						m_axi_arlen<= (cpu_cmd_byte_count+WSTRB_WIDTH-1)/WSTRB_WIDTH-1; 
 
 						if(num_ar_burst>1) begin
 						
-							m_axi_arlen<= ((((cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr) /WSTRB_WIDTH) -1; 
+							m_axi_arlen<= ((((cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr + WSTRB_WIDTH - 1) /WSTRB_WIDTH) -1; 
 							ar_burst_counter <=1;
 							ar_state<=AR_RESERVE_REQUEST;
 						end
@@ -737,14 +738,14 @@ always_ff @(posedge clock or negedge reset_n) begin
 					m_axi_arsize<=MAX_SIZE;
 
 					if(ar_burst_counter==0)begin
-						if(ar_bursts_per_cmd==1)  m_axi_arlen<=(cpu_cmd_byte_count/WSTRB_WIDTH)-1;
-						else if(ar_bursts_per_cmd>1) m_axi_arlen<= ((((cpu_cmd_src_addr_temp/4096)+1)*4096 - cpu_cmd_src_addr_temp) /WSTRB_WIDTH) -1; 
+						if(ar_bursts_per_cmd==1)  m_axi_arlen<=(cpu_cmd_byte_count+WSTRB_WIDTH-1)/WSTRB_WIDTH-1;
+						else if(ar_bursts_per_cmd>1) m_axi_arlen<= ((((cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr + WSTRB_WIDTH - 1) /WSTRB_WIDTH) -1; 
 						m_axi_araddr <=cpu_cmd_src_addr_temp;
 					end
 					else begin
 						m_axi_arlen<= 4096/WSTRB_WIDTH -1'd1;//send whole block
 						m_axi_araddr <= 4096 * (src_addr_block_position_temp+ar_burst_counter);
-						if(ar_burst_counter==ar_bursts_per_cmd-1) m_axi_arlen<= (end_araddr_temp-(4096 * (src_addr_block_position_temp+ar_burst_counter))+WSTRB_WIDTH-1 )/WSTRB_WIDTH -1'd1;//send last address - closest lower multiple of 4096
+						if(ar_burst_counter==ar_bursts_per_cmd-1) m_axi_arlen<= (end_araddr_temp-(4096 * (src_addr_block_position_temp+ar_burst_counter))+WSTRB_WIDTH-1 )/WSTRB_WIDTH -1;//send last address - closest lower multiple of 4096
 					end
 					
 				end
@@ -792,7 +793,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 		R_IDLE: begin
 			if(num_ar_accepted>0) begin
 				if(m_axi_rvalid && m_axi_rready) begin
-					rdata_beat_counter<=rdata_beat_counter+1'b1;
+					rdata_beat_counter<=rdata_beat_counter+1;
 					if(m_axi_rlast) begin
 						if(rdata_beat_counter != arrequest_current.len) begin 
 							
@@ -800,8 +801,8 @@ always_ff @(posedge clock or negedge reset_n) begin
 						else begin 
 							rdata_beat_counter<='0;
 							r_state<= R_WAIT_FIFO_POP;
-							num_ar_accepted<=num_ar_accepted-1'b1;
-							read_outs_counter<=read_outs_counter-1'b1;	
+							num_ar_accepted<=num_ar_accepted-1;
+							read_outs_counter<=read_outs_counter-1;	
 						end
 					end
 					if(m_axi_wvalid && m_axi_wready) begin
