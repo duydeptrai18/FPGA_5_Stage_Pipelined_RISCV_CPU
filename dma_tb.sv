@@ -7,7 +7,7 @@ localparam  int FIFO_DEPTH      = 16;
 localparam  int BASE_ADDRESS    = 4096-127;
 localparam  int LAST_ADDRESS	  = 4096+127;
 localparam int FIFO_WIDTH = $clog2(FIFO_DEPTH);
-localparam int MAX_SIZE = $clog2(DATA_WIDTH/8);
+
 localparam int OUTSTANDING_WIDTH = $clog2(MAX_OUTSTANDING_PER_LANE+1);
 localparam int WSTRB_WIDTH     = DATA_WIDTH / 8;
 localparam int MEMORY_NOT_READY_CYCLES = 1;
@@ -20,7 +20,8 @@ localparam logic [1:0] BURST_WRAP  = 2'b10;
 localparam int MAX_BURST_WIDTH = $clog2(LAST_ADDRESS/4096 - BASE_ADDRESS/4096 + 2);
 integer errors,i,j;
 
-
+//when memory finishes read request and accepts new request, num ar accepted stay the same, add that to code and assertions.
+//also assertions , add && that condition also, condition where it stays constant
 // Clock and reset
 logic                  clock;
 logic                  reset_n;
@@ -249,7 +250,7 @@ initial begin
 			end
 			$display("Memory present read data, beat: %0d,cycle: %0d ",i,cycle_count);
 			m_axi_rvalid       = 1'b1;
-			m_axi_rdata        = current_ar.addr+i;
+			m_axi_rdata        = current_ar.addr+ WSTRB_WIDTH*i;
 			if(i==current_ar.len) begin 
 				m_axi_rlast = 1'b1;
 				$display("Memory present rlast,cycle: %0d ",cycle_count);
@@ -266,7 +267,7 @@ initial begin
 		$display("cycle:%0d, fifo_index: %d, past_ar.len:%0d, rlast:%0d",cycle_count,read_fifo_index,past_ar.len,m_axi_rlast);
 		$display("current_ar.len:%0d cycle:%0d",current_ar.len, cycle_count);
 		for(int i =0 ;i<(past_ar.len+1) ;i=i+1)begin
-			check_fifo_rrdata_memory(read_fifo_index-(past_ar.len+1)+i,past_ar.addr+i);
+			check_fifo_rrdata_memory(read_fifo_index-(past_ar.len+1)+i,past_ar.addr+WSTRB_WIDTH*i);
 		end
 	end
 end
@@ -314,12 +315,23 @@ reset_n            = 1'b1;
 
 );*/
 //do simulate_sv.do dma dma_tb
-cpu_read_request_dma(1'b1, 32'd3969, 10'd4);
+
+//1. 1 ar request: PASSED
+//cpu_read_request_dma(1'b1, 32'd3969, 10'd20);
+
+//2. Multiple concurrent ar requests: PASSED
+
+cpu_read_request_dma(1'b1, 32'd3969, 10'd8);
 cpu_read_request_dma(1'b1, 32'd3977, 10'd4);
 cpu_read_request_dma(1'b1, 32'd3985, 10'd4);
 cpu_read_request_dma(1'b1, 32'd3993, 10'd4);
 cpu_read_request_dma(1'b1, 32'd4001, 10'd4);
-//cpu_read_request_dma(1'b1,32'd230,10'd12);
+
+
+//3. 1 ar request that spans across the 4KB region: PASSED
+//cpu_read_request_dma(1'b1, 32'd4092, 10'd8);
+
+
 wait(dma_dut.read_outs_counter==0);
 @(posedge clock);
 #1;

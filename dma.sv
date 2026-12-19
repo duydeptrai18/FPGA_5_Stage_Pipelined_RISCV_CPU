@@ -1,4 +1,3 @@
-
 module dma #(
     parameter  int ADDR_WIDTH      = 32,
     parameter  int DATA_WIDTH      = 32,
@@ -176,9 +175,7 @@ end
 
 //Read and write lane management--------------------------------------
 logic [(OUTSTANDING_WIDTH-1):0] write_outs_counter, read_outs_counter; //indicate the current number of outstanding request in each lane	
-wire write_lane_full = (write_outs_counter == MAX_OUTSTANDING_PER_LANE);
-wire read_lane_full  = (read_outs_counter == MAX_OUTSTANDING_PER_LANE);
-assign cpu_cmd_ready = reset_n && ((read_outs_counter  + num_ar_burst) <= MAX_OUTSTANDING_PER_LANE) &&
+assign cpu_cmd_ready = reset_n && (ar_state==AR_IDLE) && ((read_outs_counter + num_ar_burst) <= MAX_OUTSTANDING_PER_LANE) &&
 ((write_outs_counter + num_aw_burst) <= MAX_OUTSTANDING_PER_LANE);
 
 
@@ -419,7 +416,7 @@ end
 */
 
 
-assign m_axi_rready  = reset_n && !fifo_rrdata_full;
+assign m_axi_rready  = reset_n && (r_state==R_IDLE) && !fifo_rrdata_full;
 
 
 always_ff @(posedge clock or negedge reset_n) begin
@@ -485,115 +482,50 @@ always_ff @(posedge clock or negedge reset_n) begin
 
 	 else begin
 		
+		if(m_axi_rlast && m_axi_rvalid && m_axi_rready) begin //if dma accepts final memory response
+			if(cpu_cmd_valid && cpu_cmd_ready) begin
+				read_outs_counter <= read_outs_counter + num_ar_burst - 1;
+			end
+			else begin
+				read_outs_counter <= read_outs_counter - 1;
+			end
+		
+			if(m_axi_arvalid && m_axi_arready) begin
+			
+			end
+			else begin
+				num_ar_accepted<=num_ar_accepted-1;
+			end
+		end
+		else begin
+			if(cpu_cmd_valid && cpu_cmd_ready) begin
+				read_outs_counter <= read_outs_counter + num_ar_burst;
+			end
+			else begin
+				
+			end
+		
+			if(m_axi_arvalid && m_axi_arready) begin
+				num_ar_accepted<=num_ar_accepted+1;
+			end
+			else begin
+			
+			end		
+		end
+		
 		case(ar_state)
 
 		AR_IDLE: begin
-			//------------------------------------------------------------
-			/*
-			if(fifo_arrequest_empty) begin //if no more request in fifo
-				if(cpu_cmd_valid && cpu_cmd_ready && !exceed_max_burst) begin //if cpu request comes this cycle
-					if(m_axi_arvalid) begin //if there is still 1 pending request
-						if(m_axi_arready) begin
-							//ar_valid = 1 next cycle first request,
-							//if num_read_burst >1, push from the second request into fifo in state reserve request
-						end
-						else if(!m_axi_arready) begin
-							ar_state<= RESERVE_REQUEST;
-							//keep the arvalid = 1
-							//push from the first request into fifo in state reserve request
-						end
-					end
-					else if(!m_axi_arvalid) begin//if no request left  
-						if(m_axi_arready) begin
-							//ar_valid= 1 next cycle first request,
-							//if num_read_burst >1, push from the second request into fifo in state reserve request
-						end
-						else if(!m_axi_arready) begin
-							//ar_valid= 1 next cycle first request,
-							//if num_read_burst >1, push from the second request into fifo in state reserve request
-						end
-				end
-				else begin //if no cpu request comes this cycle
-					if(m_axi_arvalid) begin //if there is still 1 pending request
-						if(m_axi_arready) begin
-							//ar_valid = 0 next cycle
-							//stay in IDLE
-						end
-						else if(!m_axi_arready) begin
-							//keep the arvalid = 1, 
-							//stay in IDLE
-						end
-					end
-					else if(!m_axi_arvalid) begin//if no request left  
-						if(m_axi_arready) begin
-							//do nothing, wait for next cpu request
-							////stay in IDLE
-						end
-						else if(!m_axi_arready) begin
-							//do nothing, wait for next cpu request
-							////stay in IDLE
-						end
-				end
-			end
-
-
-			else if(!fifo_arrequest_empty) begin
-				if(cpu_cmd_valid && cpu_cmd_ready && !exceed_max_burst) begin //if cpu request comes this cycle
-					if(m_axi_arvalid) begin //if there is a pending request
-						if(m_axi_arready) begin
-							//go to pop_data_state to get the pop data
-							//also push from the first request into fifo
-						end
-						else if(!m_axi_arready) begin
-							ar_state<= RESERVE_REQUEST;
-							//keep the arvalid = 1
-							//push from the first request into fifo 
-						end
-					end
-					else if(!m_axi_arvalid) begin//if no request left  
-						if(m_axi_arready) begin
-							//go to pop_data_state to get the pop data
-							//also push from the first request into fifo
-						end
-						else if(!m_axi_arready) begin
-							//go to pop_data_state to get the pop data
-							//also push from the first request into fifo
-						end
-				end
-				else begin //if no cpu request comes this cycle
-					if(m_axi_arvalid) begin //if there is still 1 pending request
-						if(m_axi_arready) begin
-							//go to pop_data_state to get the pop data
-						end
-						else if(!m_axi_arready) begin
-							//keep the arvalid = 1 
-							//stay in IDLE
-						end
-					end
-					else if(!m_axi_arvalid) begin//if no request left  
-						if(m_axi_arready) begin
-							//go to pop_data_state to get the pop data
-						end
-						else if(!m_axi_arready) begin
-							//go to pop_data_state to get the pop data
-						end
-					end
-				end
-			end
-			*/
-//------------------------------------------------------------
 			if(!FIFO_REQUEST_EXIST) begin
 				if(cpu_cmd_valid && cpu_cmd_ready) begin
 					m_axi_arvalid<=1'b1;
 					m_axi_araddr <= cpu_cmd_src_addr;
 					m_axi_arsize<=MAX_SIZE;
 					m_axi_arlen<= (cpu_cmd_byte_count+WSTRB_WIDTH-1)/WSTRB_WIDTH-1;	
-					read_outs_counter <= read_outs_counter + 1;		
-				
+
 				end
 				
 				else if(m_axi_arvalid && m_axi_arready) begin
-					num_ar_accepted<=num_ar_accepted+1;
 					arrequest_current<= '{ 
 					addr:m_axi_araddr , len:m_axi_arlen , size:m_axi_arsize ,
 					burst:m_axi_arburst , id:m_axi_arid , prot:m_axi_arprot 
@@ -610,7 +542,6 @@ always_ff @(posedge clock or negedge reset_n) begin
 					src_addr_block_position_temp <= src_addr_block_position;
 					end_araddr_temp <= end_araddr;
 					ar_bursts_per_cmd<=num_ar_burst;	
-					read_outs_counter <= read_outs_counter + num_ar_burst;
 					if(m_axi_arvalid && !m_axi_arready) begin
 							
 							//keep the arvalid = 1, the old request data
@@ -621,7 +552,6 @@ always_ff @(posedge clock or negedge reset_n) begin
 					end
 					else begin
 						if(m_axi_arvalid && m_axi_arready) begin 
-							num_ar_accepted<=num_ar_accepted+1;
 							if(num_ar_accepted==0)arrequest_current<= '{ 
 							addr:m_axi_araddr , len:m_axi_arlen , size:m_axi_arsize ,
 							burst:m_axi_arburst , id:m_axi_arid , prot:m_axi_arprot 
@@ -650,7 +580,6 @@ always_ff @(posedge clock or negedge reset_n) begin
 							addr:m_axi_araddr , len:m_axi_arlen , size:m_axi_arsize ,
 							burst:m_axi_arburst , id:m_axi_arid , prot:m_axi_arprot 
 							}; 
-							num_ar_accepted<=num_ar_accepted+1;
 							m_axi_arvalid<=1'b0;
 							//ar_valid = 0 next cycle
 							//stay in IDLE
@@ -680,7 +609,6 @@ always_ff @(posedge clock or negedge reset_n) begin
 					end
 					else begin
 						if(m_axi_arvalid && m_axi_arready) begin
-							num_ar_accepted<=num_ar_accepted+1;
 							if(num_ar_accepted==0)arrequest_current<= '{ 
 							addr:m_axi_araddr , len:m_axi_arlen , size:m_axi_arsize ,
 							burst:m_axi_arburst , id:m_axi_arid , prot:m_axi_arprot 
@@ -701,7 +629,6 @@ always_ff @(posedge clock or negedge reset_n) begin
 					end
 					else begin 
 						if(m_axi_arvalid && m_axi_arready) begin 
-							num_ar_accepted<=num_ar_accepted+1;
 							if(num_ar_accepted==0)arrequest_current<= '{ 
 							addr:m_axi_araddr , len:m_axi_arlen , size:m_axi_arsize ,
 							burst:m_axi_arburst , id:m_axi_arid , prot:m_axi_arprot 
@@ -728,7 +655,6 @@ always_ff @(posedge clock or negedge reset_n) begin
 				end
 				else begin
 					if(m_axi_arvalid && m_axi_arready) begin
-						num_ar_accepted<=num_ar_accepted+1;
 						if(num_ar_accepted==0)arrequest_current<= '{ 
 						addr:m_axi_araddr , len:m_axi_arlen , size:m_axi_arsize ,
 						burst:m_axi_arburst , id:m_axi_arid , prot:m_axi_arprot 
@@ -757,7 +683,6 @@ always_ff @(posedge clock or negedge reset_n) begin
 				else begin
 					if(m_axi_arvalid && m_axi_arready) begin 
 						m_axi_arvalid<=1'b0;
-						num_ar_accepted<=num_ar_accepted+1;
 						if(num_ar_accepted==0)arrequest_current<= '{ 
 						addr:m_axi_araddr , len:m_axi_arlen , size:m_axi_arsize ,
 						burst:m_axi_arburst , id:m_axi_arid , prot:m_axi_arprot 
@@ -801,8 +726,6 @@ always_ff @(posedge clock or negedge reset_n) begin
 						else begin 
 							rdata_beat_counter<='0;
 							r_state<= R_WAIT_FIFO_POP;
-							num_ar_accepted<=num_ar_accepted-1;
-							read_outs_counter<=read_outs_counter-1;	
 						end
 					end
 					if(m_axi_wvalid && m_axi_wready) begin
