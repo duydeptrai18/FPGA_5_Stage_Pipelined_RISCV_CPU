@@ -232,7 +232,7 @@ always_ff @(posedge clock) begin
 		$display("Cycle: %0d, num_ar_accepted_memory:%0d",cycle_count,num_ar_accepted_memory);
 		$display("Cycle: %0d, dma_dut.read_outs_counter:%0d",cycle_count,dma_dut.read_outs_counter);
 		$display("Cycle: %0d, dma_dut.num_ar_burst:%0d",cycle_count,dma_dut.num_ar_burst);
-
+		
 	end
 	
 end
@@ -322,12 +322,12 @@ reset_n            = 1'b1;
 //2. Multiple concurrent ar requests: PASSED
 
 cpu_read_request_dma(1'b1, 32'd3969, 10'd8);
-cpu_read_request_dma(1'b1, 32'd3977, 10'd4);
+cpu_read_request_dma(1'b1, 32'd3977, 10'd8);
 cpu_read_request_dma(1'b1, 32'd3985, 10'd4);
 cpu_read_request_dma(1'b1, 32'd3993, 10'd4);
 cpu_read_request_dma(1'b1, 32'd4001, 10'd4);
-
-
+cpu_read_request_dma(1'b1, 32'd4009, 10'd4);
+cpu_read_request_dma(1'b1, 32'd4017, 10'd4);
 //3. 1 ar request that spans across the 4KB region: PASSED
 //cpu_read_request_dma(1'b1, 32'd4092, 10'd8);
 

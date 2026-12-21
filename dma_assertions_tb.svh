@@ -119,3 +119,11 @@ cover property (@(posedge clock) disable iff(!reset_n)
 && $stable(m_axi_arburst) && $stable(m_axi_arid) && $stable(m_axi_arprot))
 )$display("Assertion passed: DMA held ARVALID and all AR signals stable when memory was not ready. Cycle: %0d",
 $sampled(cycle_count));
+
+//8. read_len_not_match can never be 1
+assert property (@(posedge clock) disable iff(!reset_n)
+    dma_dut.read_len_not_match == 1'b0
+) else begin
+    errors++;
+    $error("read_len_not_match must never be 1. Cycle: %0d", $sampled(cycle_count));
+end

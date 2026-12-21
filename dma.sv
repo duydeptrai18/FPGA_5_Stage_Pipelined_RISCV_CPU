@@ -144,6 +144,9 @@ typedef struct packed {
 } request_t;
 localparam int REQUEST_FIFO_WIDTH   = $bits(request_t);
 
+//debug varaibles; 
+logic read_len_not_match;
+
 //calculate number of bursts in read and write lanes for each cpu request---------------------------
 logic [(MAX_BURST_WIDTH-1):0] num_ar_burst;
 logic [(MAX_BURST_WIDTH-1):0] num_aw_burst;
@@ -177,7 +180,7 @@ end
 logic [(OUTSTANDING_WIDTH-1):0] write_outs_counter, read_outs_counter; //indicate the current number of outstanding request in each lane	
 assign cpu_cmd_ready = reset_n && (ar_state==AR_IDLE) && ((read_outs_counter + num_ar_burst) <= MAX_OUTSTANDING_PER_LANE) &&
 ((write_outs_counter + num_aw_burst) <= MAX_OUTSTANDING_PER_LANE);
-
+assign m_axi_bready = 1'b1;
 
 
 //FIFO: rrdata, arrequest, arrequest_reserved, awrequest, awrequest_reserved
@@ -208,31 +211,31 @@ fifo_arrequest_in = '{
 	size:'0 , burst:'0 , id:'0 , prot:'0
 };
 if(FIFO_REQUEST_EXIST) begin
-if(ar_burst_counter == 0) begin
-	if(ar_bursts_per_cmd == 1) 	fifo_arrequest_in = '{ 
-	addr:cpu_cmd_src_addr_temp,
-	len: (cpu_cmd_byte_count/WSTRB_WIDTH)-1,
-	size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
-	};
-	else if(ar_bursts_per_cmd > 1)	fifo_arrequest_in = '{ 
-	addr:cpu_cmd_src_addr_temp,
-	len: ((((cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr) /WSTRB_WIDTH) -1,
-	size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
-	};
-end
-else if(ar_burst_counter == ar_bursts_per_cmd - 1'b1)
-	fifo_arrequest_in = '{ 
-	addr:4096 * (src_addr_block_position_temp + ar_burst_counter),
-	len: (end_araddr_temp-(4096 * (src_addr_block_position_temp+ar_burst_counter))+WSTRB_WIDTH-1 )/WSTRB_WIDTH -1'd1,
-	size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
-	};
-else if(ar_burst_counter < ar_bursts_per_cmd - 1'b1) 
-	fifo_arrequest_in = '{ 
-	addr:4096 * (src_addr_block_position_temp + ar_burst_counter),
-	len: 4096/WSTRB_WIDTH -1'd1,
-	size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
-	};
-end
+	if(ar_burst_counter == 0) begin
+		if(ar_bursts_per_cmd == 1) 	fifo_arrequest_in = '{ 
+		addr:cpu_cmd_src_addr_temp,
+		len: (cpu_cmd_byte_count/WSTRB_WIDTH)-1,
+		size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
+		};
+		else if(ar_bursts_per_cmd > 1)	fifo_arrequest_in = '{ 
+		addr:cpu_cmd_src_addr_temp,
+		len: ((((cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr) /WSTRB_WIDTH) -1,
+		size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
+		};
+	end
+	else if(ar_burst_counter == ar_bursts_per_cmd - 1'b1)
+		fifo_arrequest_in = '{ 
+		addr:4096 * (src_addr_block_position_temp + ar_burst_counter),
+		len: (end_araddr_temp-(4096 * (src_addr_block_position_temp+ar_burst_counter))+WSTRB_WIDTH-1 )/WSTRB_WIDTH -1'd1,
+		size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
+		};
+	else if(ar_burst_counter < ar_bursts_per_cmd - 1'b1) 
+		fifo_arrequest_in = '{ 
+		addr:4096 * (src_addr_block_position_temp + ar_burst_counter),
+		len: 4096/WSTRB_WIDTH -1'd1,
+		size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
+		};
+	end
 end
 
 //awrequest FIFO:------------------------------------------------------------
@@ -447,11 +450,11 @@ always_ff @(posedge clock or negedge reset_n) begin
 		// AXI write data (W)
 		m_axi_wvalid  <= '0;
 		m_axi_wdata   <= '0;
-		m_axi_wstrb   <= '0;
+		m_axi_wstrb   <= '1;
 		m_axi_wlast   <= '0;
 
 		// AXI write response (B) and read data (R)
-		m_axi_bready  <= 1'b1;
+		//m_axi_bready  <= 1'b1;
 		
 		
 		//state
@@ -476,7 +479,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 
 		//read state
 		rdata_beat_counter<='0;
-
+		read_len_not_match<=0;
 
     end
 
@@ -721,11 +724,11 @@ always_ff @(posedge clock or negedge reset_n) begin
 					rdata_beat_counter<=rdata_beat_counter+1;
 					if(m_axi_rlast) begin
 						if(rdata_beat_counter != arrequest_current.len) begin 
-							
+							read_len_not_match<=1;
 						end//error
 						else begin 
 							rdata_beat_counter<='0;
-							r_state<= R_WAIT_FIFO_POP;
+							if(!fifo_arrequest_reserved_empty)r_state<= R_WAIT_FIFO_POP;
 						end
 					end
 					if(m_axi_wvalid && m_axi_wready) begin
@@ -739,7 +742,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 	
 		R_WAIT_FIFO_POP: begin
 			r_state<= R_IDLE;
-			if(num_ar_accepted>0) arrequest_current<= fifo_arrequest_reserved_out;
+			arrequest_current<= fifo_arrequest_reserved_out;
 		
 		end
 		
@@ -763,6 +766,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 					m_axi_wvalid <=1'b1;
 					m_axi_wdata<= m_axi_rdata;
 					w_state<=W_HOLD_W_DATA;
+					if(wdata_beat_counter == wrequest_current.len) m_axi_wlast <=1'b1;
 				end
 			end
 		end
@@ -770,25 +774,43 @@ always_ff @(posedge clock or negedge reset_n) begin
 		W_HOLD_W_DATA: begin
 			if(m_axi_wvalid && m_axi_wready) begin
 				m_axi_wvalid <=1'b0;
+				m_axi_wlast <=1'b0;
 				w_state<=W_IDLE;
-				if(!fifo_rrdata_empty) begin
-					w_state<=W_WAIT_FIFO_POP;
+				wdata_beat_counter<=wdata_beat_counter+1;
+				if(m_axi_wlast) begin 
+					wdata_beat_counter<='0;
+					if(!wrequest_empty) w_state<=W_WAIT_FIFO_POP_WREQUEST;
 				end
-				else if(fifo_rrdata_empty) begin
-					if(m_axi_rvalid && m_axi_rready) begin
-						m_axi_wvalid <=1'b1;
-						m_axi_wdata<= m_axi_rdata;
-						w_state<=W_HOLD_W_DATA;
+				//dont go into the below code when w last , must get wrequest_current first before sending new data. 
+				//also when wrequest_empty, just go back to w_idle, aw path will take care of wrequest_current. then change
+				//num aw_accepted in w idle to specify the count of w data requests (like the requests of write data),
+				//not the ones that will pop when response to branch B.
+				else begin
+					if(!fifo_rrdata_empty) begin
+						w_state<=W_WAIT_FIFO_POP;
+					end
+					else if(fifo_rrdata_empty) begin
+						if(m_axi_rvalid && m_axi_rready) begin
+							m_axi_wvalid <=1'b1;
+							m_axi_wdata<= m_axi_rdata;
+							w_state<=W_HOLD_W_DATA;
+							if(wdata_beat_counter == wrequest_current.len) m_axi_wlast <=1'b1;
+						end
 					end
 				end
 			end
 		end
 		
-		W_WAIT_FIFO_POP: begin
+		W_WAIT_FIFO_POP_DATA: begin
 			w_state<=W_HOLD_W_DATA;
 			m_axi_wvalid <=1'b1;
 			m_axi_wdata<=fifo_rrdata_out;
+			if(wdata_beat_counter == wrequest_current.len) m_axi_wlast <=1'b1;
+		end
 		
+		W_WAIT_FIFO_POP_WREQUEST: begin
+			w_state<=W_IDLE;
+			wrequest_current<=
 		end
 		
 		
