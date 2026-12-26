@@ -471,17 +471,20 @@ always_ff @(posedge clock or negedge reset_n) begin
 		arrequest_current<='0;
 
 		//temp variables when reserving ar request
-					cpu_cmd_src_addr_temp <= '0;
-					src_addr_block_position_temp <= '0;
-					end_araddr_temp <= '0;
-					ar_bursts_per_cmd<='0;	
-					ar_burst_counter <='0;
-				num_ar_accepted<='0;
+		cpu_cmd_src_addr_temp <= '0;
+		src_addr_block_position_temp <= '0;
+		end_araddr_temp <= '0;
+		ar_bursts_per_cmd<='0;	
+		ar_burst_counter <='0;
+		num_ar_accepted<='0;
 
 		//read state
 		rdata_beat_counter<='0;
 		read_len_not_match<=0;
-
+		
+		//write state
+		num_aw_accepted <= '0;
+		wdata_beat_counter<='0; 
     end
 
 	 else begin
@@ -717,7 +720,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 					if(m_axi_rlast) begin
 						if(rdata_beat_counter != arrequest_current.len) begin 
 							read_len_not_match<=1;
-						end//error
+						end//error checking
 						else begin 
 							rdata_beat_counter<='0;
 							if(!fifo_arrequest_reserved_empty)r_state<= R_WAIT_FIFO_POP_REQUEST;
@@ -746,8 +749,8 @@ always_ff @(posedge clock or negedge reset_n) begin
 		
 				
 		//endcase
-	
-		/*
+
+		
 		case(w_state) 
 
 		W_IDLE: begin
@@ -808,7 +811,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 		
 		
 		endcase
-		*/
+		
 
 
 	end
