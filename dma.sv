@@ -516,6 +516,35 @@ always_ff @(posedge clock or negedge reset_n) begin
 			end		
 		end
 		
+		if(r_state == R_WAIT_FIFO_POP_REQUEST) arrequest_current<= fifo_arrequest_reserved_out;
+		else begin
+			if(m_axi_arvalid && m_axi_arready) begin
+				if(m_axi_rvalid && m_axi_rready && m_axi_rlast) begin //if in this if, num_ar_accepted>0
+					if(num_ar_accepted==1) arrequest_current<= '{ 
+							addr:m_axi_araddr , len:m_axi_arlen , size:m_axi_arsize ,
+							burst:m_axi_arburst , id:m_axi_arid , prot:m_axi_arprot 
+					};			
+					//else if(num_ar_accepted>1) //this cycle, fifo read enable = 1. 
+				end
+				else begin
+					if(num_ar_accepted==0) arrequest_current<= '{ 
+						addr:m_axi_araddr , len:m_axi_arlen , size:m_axi_arsize ,
+						burst:m_axi_arburst , id:m_axi_arid , prot:m_axi_arprot 
+					};	
+					//else if(num_ar_accepted>1) //this cycle, fifo write enable = 1.
+				end
+			end
+			else begin
+				if(m_axi_rvalid && m_axi_rready && m_axi_rlast) begin
+					//this cycle, fifo read enable = 1.
+				end
+				else begin
+				
+				end			
+			
+			end
+		end
+		
 		case(ar_state)
 
 		AR_IDLE: begin
@@ -728,7 +757,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 						end//error
 						else begin 
 							rdata_beat_counter<='0;
-							if(!fifo_arrequest_reserved_empty)r_state<= R_WAIT_FIFO_POP;
+							if(!fifo_arrequest_reserved_empty)r_state<= R_WAIT_FIFO_POP_REQUEST;
 						end
 					end
 					if(m_axi_wvalid && m_axi_wready) begin
@@ -739,10 +768,11 @@ always_ff @(posedge clock or negedge reset_n) begin
 		
 		
 		end
+		
+		
 	
-		R_WAIT_FIFO_POP: begin
+		R_WAIT_FIFO_POP_REQUEST: begin
 			r_state<= R_IDLE;
-			arrequest_current<= fifo_arrequest_reserved_out;
 		
 		end
 		
@@ -760,7 +790,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 		W_IDLE: begin
 			if(num_aw_accepted>0) begin
 				if(!fifo_rrdata_empty) begin
-					w_state<=W_WAIT_FIFO_POP;
+					w_state<=W_WAIT_FIFO_POP_DATA;
 				end
 				else if(m_axi_rvalid && m_axi_rready) begin
 					m_axi_wvalid <=1'b1;
@@ -787,7 +817,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 				//not the ones that will pop when response to branch B.
 				else begin
 					if(!fifo_rrdata_empty) begin
-						w_state<=W_WAIT_FIFO_POP;
+						w_state<=W_WAIT_FIFO_POP_DATA;
 					end
 					else if(fifo_rrdata_empty) begin
 						if(m_axi_rvalid && m_axi_rready) begin
@@ -810,7 +840,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 		
 		W_WAIT_FIFO_POP_WREQUEST: begin
 			w_state<=W_IDLE;
-			wrequest_current<=
+			wrequest_current<=fifo_wrequest_out;
 		end
 		
 		
