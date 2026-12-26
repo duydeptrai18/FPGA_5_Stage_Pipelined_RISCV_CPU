@@ -123,7 +123,7 @@ ar_state_t ar_state, ar_next_state;
 
 typedef enum logic [1:0] {
     R_IDLE,
-    R_WAIT_FIFO_POP
+    R_WAIT_FIFO_POP_REQUEST
 } r_state_t;
 r_state_t r_state;
 
@@ -259,12 +259,13 @@ request_t fifo_arrequest_reserved_out;
 
 always_comb begin
 fifo_write_arrequest_reserved_enable=1'b0;
-if(FIFO_REQUEST_EXIST && m_axi_arvalid && m_axi_arready && !fifo_arrequest_reserved_full && (num_ar_accepted>0)) fifo_write_arrequest_reserved_enable=1'b1;
+if(FIFO_REQUEST_EXIST && m_axi_arvalid && m_axi_arready && !fifo_arrequest_reserved_full && (num_ar_accepted>0)) 
+	if( !((num_ar_accepted==1) && m_axi_rvalid && m_axi_rready && m_axi_rlast))fifo_write_arrequest_reserved_enable=1'b1;
 end
 
 always_comb begin
 fifo_read_arrequest_reserved_enable=1'b0;
-if(FIFO_REQUEST_EXIST && m_axi_rvalid && m_axi_rready && !fifo_arrequest_reserved_empty) fifo_read_arrequest_reserved_enable=1'b1;
+if(FIFO_REQUEST_EXIST && m_axi_rvalid && m_axi_rready && m_axi_rlast && !fifo_arrequest_reserved_empty) fifo_read_arrequest_reserved_enable=1'b1;
 end
 
 //rrdata FIFO:-------------------------------------------------
@@ -535,8 +536,8 @@ always_ff @(posedge clock or negedge reset_n) begin
 				end
 			end
 			else begin
-				if(m_axi_rvalid && m_axi_rready && m_axi_rlast) begin
-					//this cycle, fifo read enable = 1.
+				if(m_axi_rvalid && m_axi_rready && m_axi_rlast) begin //if in this if, num_ar_accepted>0
+					//this cycle, fifo read enable = 1 if num_ar_accepted>=2, else fifo read enable = 0.
 				end
 				else begin
 				
@@ -558,10 +559,6 @@ always_ff @(posedge clock or negedge reset_n) begin
 				end
 				
 				else if(m_axi_arvalid && m_axi_arready) begin
-					arrequest_current<= '{ 
-					addr:m_axi_araddr , len:m_axi_arlen , size:m_axi_arsize ,
-					burst:m_axi_arburst , id:m_axi_arid , prot:m_axi_arprot 
-					};
 					m_axi_arvalid<=1'b0;
 				
 				end
@@ -583,12 +580,6 @@ always_ff @(posedge clock or negedge reset_n) begin
 
 					end
 					else begin
-						if(m_axi_arvalid && m_axi_arready) begin 
-							if(num_ar_accepted==0)arrequest_current<= '{ 
-							addr:m_axi_araddr , len:m_axi_arlen , size:m_axi_arsize ,
-							burst:m_axi_arburst , id:m_axi_arid , prot:m_axi_arprot 
-							};
-						end
 						//ar_valid = 1 next cycle first request,
 						//if num_ar_burst >1, push from the second request into fifo in state reserve request
 						ar_state<=AR_IDLE;
@@ -608,14 +599,9 @@ always_ff @(posedge clock or negedge reset_n) begin
 				end
 				else begin //if no cpu request comes this cycle
 					if(m_axi_arvalid && m_axi_arready) begin //if there is still 1 pending request
-							if(num_ar_accepted==0)arrequest_current<= '{ 
-							addr:m_axi_araddr , len:m_axi_arlen , size:m_axi_arsize ,
-							burst:m_axi_arburst , id:m_axi_arid , prot:m_axi_arprot 
-							}; 
 							m_axi_arvalid<=1'b0;
 							//ar_valid = 0 next cycle
-							//stay in IDLE
-						
+							//stay in IDLE	
 					end
 					//else begin
 							//do nothing, wait for next cpu request
@@ -640,13 +626,6 @@ always_ff @(posedge clock or negedge reset_n) begin
 							
 					end
 					else begin
-						if(m_axi_arvalid && m_axi_arready) begin
-							if(num_ar_accepted==0)arrequest_current<= '{ 
-							addr:m_axi_araddr , len:m_axi_arlen , size:m_axi_arsize ,
-							burst:m_axi_arburst , id:m_axi_arid , prot:m_axi_arprot 
-							};
-							
-						end
 						//go to pop_data_state to get the pop data
 						m_axi_arvalid<=1'b0;
 						ar_state<= AR_WAIT_FIFO_POP;
@@ -660,12 +639,6 @@ always_ff @(posedge clock or negedge reset_n) begin
 							//stay in IDLE
 					end
 					else begin 
-						if(m_axi_arvalid && m_axi_arready) begin 
-							if(num_ar_accepted==0)arrequest_current<= '{ 
-							addr:m_axi_araddr , len:m_axi_arlen , size:m_axi_arsize ,
-							burst:m_axi_arburst , id:m_axi_arid , prot:m_axi_arprot 
-							};
-						end
 						//go to pop_data_state to get the pop data
 						m_axi_arvalid<=1'b0;
 						ar_state<=AR_WAIT_FIFO_POP;
@@ -686,12 +659,6 @@ always_ff @(posedge clock or negedge reset_n) begin
 						//hold arvalid, do nothing
 				end
 				else begin
-					if(m_axi_arvalid && m_axi_arready) begin
-						if(num_ar_accepted==0)arrequest_current<= '{ 
-						addr:m_axi_araddr , len:m_axi_arlen , size:m_axi_arsize ,
-						burst:m_axi_arburst , id:m_axi_arid , prot:m_axi_arprot 
-						};
-					end
 					m_axi_arvalid<=1'b1;
 					m_axi_arsize<=MAX_SIZE;
 
@@ -715,10 +682,6 @@ always_ff @(posedge clock or negedge reset_n) begin
 				else begin
 					if(m_axi_arvalid && m_axi_arready) begin 
 						m_axi_arvalid<=1'b0;
-						if(num_ar_accepted==0)arrequest_current<= '{ 
-						addr:m_axi_araddr , len:m_axi_arlen , size:m_axi_arsize ,
-						burst:m_axi_arburst , id:m_axi_arid , prot:m_axi_arprot 
-						};
 					end
 					ar_state <= AR_WAIT_FIFO_POP;
 					ar_next_state<=AR_RESERVE_REQUEST;
@@ -772,8 +735,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 		
 	
 		R_WAIT_FIFO_POP_REQUEST: begin
-			r_state<= R_IDLE;
-		
+			r_state<= R_IDLE;		
 		end
 		
 		endcase
@@ -785,6 +747,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 				
 		//endcase
 	
+		/*
 		case(w_state) 
 
 		W_IDLE: begin
@@ -845,7 +808,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 		
 		
 		endcase
-	
+		*/
 
 
 	end

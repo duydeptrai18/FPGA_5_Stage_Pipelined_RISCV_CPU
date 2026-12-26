@@ -317,10 +317,11 @@ reset_n            = 1'b1;
 //do simulate_sv.do dma dma_tb
 
 //1. 1 ar request: PASSED
-//cpu_read_request_dma(1'b1, 32'd3969, 10'd20);
+cpu_read_request_dma(1'b1, 32'd3969, 10'd40);
+cpu_read_request_dma(1'b1, 32'd4017, 10'd4);
 
 //2. Multiple concurrent ar requests: PASSED
-
+/*
 cpu_read_request_dma(1'b1, 32'd3969, 10'd8);
 cpu_read_request_dma(1'b1, 32'd3977, 10'd8);
 cpu_read_request_dma(1'b1, 32'd3985, 10'd4);
@@ -328,6 +329,7 @@ cpu_read_request_dma(1'b1, 32'd3993, 10'd4);
 cpu_read_request_dma(1'b1, 32'd4001, 10'd4);
 cpu_read_request_dma(1'b1, 32'd4009, 10'd4);
 cpu_read_request_dma(1'b1, 32'd4017, 10'd4);
+*/
 //3. 1 ar request that spans across the 4KB region: PASSED
 //cpu_read_request_dma(1'b1, 32'd4092, 10'd8);
 
