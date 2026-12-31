@@ -121,16 +121,24 @@ typedef enum logic [2:0] {
 } ar_state_t;
 ar_state_t ar_state, ar_next_state;
 
+typedef enum logic [2:0] {
+    AW_IDLE,
+    AW_RESERVE_REQUEST,
+    AW_WAIT_FIFO_POP
+} aw_state_t;
+aw_state_t aw_state, aw_next_state;
+
 typedef enum logic [1:0] {
     R_IDLE,
     R_WAIT_FIFO_POP_REQUEST
 } r_state_t;
 r_state_t r_state;
 
-typedef enum logic [1:0] {
+typedef enum logic [2:0] {
     W_IDLE,
     W_HOLD_W_DATA,
-    W_WAIT_FIFO_POP
+    W_WAIT_FIFO_POP_DATA,
+	 W_WAIT_FIFO_POP_WREQUEST
 } w_state_t;
 w_state_t w_state;
 
@@ -162,7 +170,6 @@ logic [(ADDR_WIDTH-1):0] cpu_cmd_src_addr_temp;
 logic [3:0] src_addr_block_position_temp;
 logic [(MAX_BURST_WIDTH-1):0] ar_bursts_per_cmd;
 
-
 always_comb begin
 	end_araddr = {1'b0,cpu_cmd_src_addr}+{1'b0,cpu_cmd_byte_count};
 	end_awaddr = {1'b0,cpu_cmd_dst_addr}+{1'b0,cpu_cmd_byte_count};
@@ -184,8 +191,6 @@ assign m_axi_bready = 1'b1;
 
 
 //FIFO: rrdata, arrequest, arrequest_reserved, awrequest, wrequest, awrequest_reserved
-
-
 //arrequest FIFO:------------------------------------------------------------
 logic [(OUTSTANDING_WIDTH-1):0] num_ar_accepted;
 logic [(MAX_BURST_WIDTH-1):0] ar_burst_counter; //index of writing the read requests into fifo
@@ -274,6 +279,8 @@ request_t fifo_awrequest_out;
 
 
 //wrequest FIFO:------------------------------------------------------------
+logic [(MAX_BURST_WIDTH-1):0] num_w_accepted;
+logic [7:0] wdata_beat_counter;
 request_t wrequest_current;
 logic fifo_read_wrequest_enable, fifo_write_wrequest_enable;
 logic fifo_wrequest_full, fifo_wrequest_empty;
@@ -324,7 +331,7 @@ if(m_axi_rvalid && m_axi_rready) begin
 		else if(fifo_rrdata_empty) begin
 			if(m_axi_wvalid && !m_axi_wready) fifo_write_rrdata_enable = 1'b1;
 			else if(!m_axi_wvalid) begin
-				if(w_state == W_WAIT_FIFO_POP) fifo_write_rrdata_enable = 1'b1;
+				if(w_state == W_WAIT_FIFO_POP_DATA) fifo_write_rrdata_enable = 1'b1;
 			end
 		end
 	end
@@ -492,6 +499,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 		m_axi_awburst <= '0;
 		m_axi_awid    <= '0;
 		m_axi_awprot  <= 3'b010;
+		num_aw_accepted <= '0;
 
 		// AXI read address (AR)
 		m_axi_arvalid <= '0;
@@ -501,28 +509,31 @@ always_ff @(posedge clock or negedge reset_n) begin
 		m_axi_arburst <= '0;
 		m_axi_arid    <= '0;
 		m_axi_arprot  <= 3'b010;
+		arrequest_current<='0;
 
 		// AXI write data (W)
 		m_axi_wvalid  <= '0;
 		m_axi_wdata   <= '0;
 		m_axi_wstrb   <= '1;
 		m_axi_wlast   <= '0;
+		wdata_beat_counter<='0;
+		num_w_accepted<='0;
 
 		// AXI write response (B) and read data (R)
 		//m_axi_bready  <= 1'b1;
-		
+		rdata_beat_counter<='0;
+		read_len_not_match<='0;		
 		
 		//state
 		ar_state<=AR_IDLE;
-		//aw_state<=IDLE;
+		aw_state<=AW_IDLE;
 		r_state<=R_IDLE;
 		w_state<=W_IDLE;
 
 		//Read and write lane management
 		write_outs_counter<='0;
 		read_outs_counter<='0;
-
-		arrequest_current<='0;
+		
 
 		//temp variables when reserving ar request
 		cpu_cmd_src_addr_temp <= '0;
@@ -532,15 +543,8 @@ always_ff @(posedge clock or negedge reset_n) begin
 		ar_burst_counter <='0;
 		num_ar_accepted<='0;
 
-		//read state
-		rdata_beat_counter<='0;
-		read_len_not_match<=0;
-		
-		//write state
-		//num_aw_accepted <= '0;
-		//wdata_beat_counter<='0; 
-    end
 
+    end
 	 else begin
 		
 		if(m_axi_rlast && m_axi_rvalid && m_axi_rready) begin //if dma accepts final memory response
@@ -602,7 +606,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 			
 			end
 		end
-		
+//------------------------------------------------------------			
 		case(ar_state)
 
 		AR_IDLE: begin
@@ -706,8 +710,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 				
 			end
 		end
-
-//------------------------------------------------------------				
+			
 		AR_RESERVE_REQUEST: begin
 
 			ar_burst_counter<=ar_burst_counter+1;
@@ -764,6 +767,8 @@ always_ff @(posedge clock or negedge reset_n) begin
 		
 		endcase
 
+//------------------------------------------------------------			
+		
 		case(r_state)
 		R_IDLE: begin
 			if(num_ar_accepted>0) begin
@@ -802,11 +807,11 @@ always_ff @(posedge clock or negedge reset_n) begin
 				
 		//endcase
 
-		/*
+		
 		case(w_state) 
 
 		W_IDLE: begin
-			if(num_aw_accepted>0) begin
+			if(num_w_accepted>0) begin
 				if(!fifo_rrdata_empty) begin
 					w_state<=W_WAIT_FIFO_POP_DATA;
 				end
@@ -827,7 +832,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 				wdata_beat_counter<=wdata_beat_counter+1;
 				if(m_axi_wlast) begin 
 					wdata_beat_counter<='0;
-					if(!wrequest_empty) w_state<=W_WAIT_FIFO_POP_WREQUEST;
+					if(!fifo_wrequest_empty) w_state<=W_WAIT_FIFO_POP_WREQUEST;
 				end
 				//dont go into the below code when w last , must get wrequest_current first before sending new data. 
 				//also when wrequest_empty, just go back to w_idle, aw path will take care of wrequest_current. then change
@@ -863,7 +868,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 		
 		
 		endcase
-		*/
+		
 
 
 	end
