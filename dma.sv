@@ -183,7 +183,7 @@ assign cpu_cmd_ready = reset_n && (ar_state==AR_IDLE) && ((read_outs_counter + n
 assign m_axi_bready = 1'b1;
 
 
-//FIFO: rrdata, arrequest, arrequest_reserved, awrequest, awrequest_reserved
+//FIFO: rrdata, arrequest, arrequest_reserved, awrequest, wrequest, awrequest_reserved
 
 
 //arrequest FIFO:------------------------------------------------------------
@@ -195,13 +195,19 @@ logic fifo_arrequest_full, fifo_arrequest_empty;
 request_t fifo_arrequest_in, fifo_arrequest_out;
 
 always_comb begin
-fifo_read_arrequest_enable=1'b0;
-if(m_axi_arvalid && m_axi_arready && !fifo_arrequest_empty && FIFO_REQUEST_EXIST) fifo_read_arrequest_enable=1'b1;
-end
-
-always_comb begin
 fifo_write_arrequest_enable=1'b0;
-if((ar_state == AR_RESERVE_REQUEST || ar_state == AR_WAIT_FIFO_POP) && m_axi_arvalid && !m_axi_arready && !fifo_arrequest_full && FIFO_REQUEST_EXIST) fifo_write_arrequest_enable=1'b1;
+if((ar_state==AR_RESERVE_REQUEST) && !fifo_arrequest_full) begin
+	if(fifo_arrequest_empty) begin
+		if(!(m_axi_arvalid && m_axi_arready)) fifo_write_arrequest_enable=1'b1;
+	end
+	else begin
+		fifo_write_arrequest_enable=1'b1;
+	end
+end
+end
+always_comb begin
+fifo_read_arrequest_enable=1'b0;
+if(m_axi_arvalid && m_axi_arready && !fifo_arrequest_empty) fifo_read_arrequest_enable=1'b1;
 end
 
 always_comb begin
@@ -223,12 +229,6 @@ if(FIFO_REQUEST_EXIST) begin
 		size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
 		};
 	end
-	else if(ar_burst_counter == ar_bursts_per_cmd - 1'b1)
-		fifo_arrequest_in = '{ 
-		addr:4096 * (src_addr_block_position_temp + ar_burst_counter),
-		len: (end_araddr_temp-(4096 * (src_addr_block_position_temp+ar_burst_counter))+WSTRB_WIDTH-1 )/WSTRB_WIDTH -1'd1,
-		size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
-		};
 	else if(ar_burst_counter < ar_bursts_per_cmd - 1'b1) 
 		fifo_arrequest_in = '{ 
 		addr:4096 * (src_addr_block_position_temp + ar_burst_counter),
@@ -236,17 +236,13 @@ if(FIFO_REQUEST_EXIST) begin
 		size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
 		};
 	end
+	else if(ar_burst_counter == ar_bursts_per_cmd - 1'b1)
+		fifo_arrequest_in = '{ 
+		addr:4096 * (src_addr_block_position_temp + ar_burst_counter),
+		len: (end_araddr_temp-(4096 * (src_addr_block_position_temp+ar_burst_counter))+WSTRB_WIDTH-1 )/WSTRB_WIDTH -1'd1,
+		size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
+		};
 end
-
-//awrequest FIFO:------------------------------------------------------------
-logic [(MAX_BURST_WIDTH-1):0] num_aw_accepted;
-logic fifo_write_awrequest_enable,fifo_read_awrequest_enable;
-logic fifo_awrequest_full, fifo_awrequest_empty;	
-request_t fifo_awrequest_in= '{ 
-	addr:'0 , len:'0  , size:'0  , burst:'0  , id:'0  , prot:'0  }; 
-request_t fifo_awrequest_out;
-
-
 
 //arrequest_reserved FIFO:------------------------------------------------------------
 logic fifo_write_arrequest_reserved_enable, fifo_read_arrequest_reserved_enable;
@@ -259,14 +255,35 @@ request_t fifo_arrequest_reserved_out;
 
 always_comb begin
 fifo_write_arrequest_reserved_enable=1'b0;
-if(FIFO_REQUEST_EXIST && m_axi_arvalid && m_axi_arready && !fifo_arrequest_reserved_full && (num_ar_accepted>0)) 
+if(m_axi_arvalid && m_axi_arready && !fifo_arrequest_reserved_full && (num_ar_accepted>0)) 
 	if( !((num_ar_accepted==1) && m_axi_rvalid && m_axi_rready && m_axi_rlast))fifo_write_arrequest_reserved_enable=1'b1;
 end
 
 always_comb begin
 fifo_read_arrequest_reserved_enable=1'b0;
-if(FIFO_REQUEST_EXIST && m_axi_rvalid && m_axi_rready && m_axi_rlast && !fifo_arrequest_reserved_empty) fifo_read_arrequest_reserved_enable=1'b1;
+if(m_axi_rvalid && m_axi_rready && m_axi_rlast && !fifo_arrequest_reserved_empty) fifo_read_arrequest_reserved_enable=1'b1;
 end
+
+//awrequest FIFO:------------------------------------------------------------
+logic [(MAX_BURST_WIDTH-1):0] num_aw_accepted;
+logic fifo_write_awrequest_enable,fifo_read_awrequest_enable;
+logic fifo_awrequest_full, fifo_awrequest_empty;	
+request_t fifo_awrequest_in= '{ 
+	addr:'0 , len:'0  , size:'0  , burst:'0  , id:'0  , prot:'0  }; 
+request_t fifo_awrequest_out;
+
+
+//wrequest FIFO:------------------------------------------------------------
+request_t wrequest_current;
+logic fifo_read_wrequest_enable, fifo_write_wrequest_enable;
+logic fifo_wrequest_full, fifo_wrequest_empty;
+request_t fifo_wrequest_in, fifo_wrequest_out;
+
+//awrequest_reserved FIFO:------------------------------------------------------------
+//request_t awrequest_current;
+logic fifo_read_awrequest_reserved_enable, fifo_write_awrequest_reserved_enable;
+logic fifo_awrequest_reserved_full, fifo_awrequest_reserved_empty;
+request_t fifo_awrequest_reserved_in, fifo_awrequest_reserved_out;
 
 //rrdata FIFO:-------------------------------------------------
 logic [7:0] rdata_beat_counter;
@@ -359,6 +376,32 @@ if(FIFO_REQUEST_EXIST)begin: gen_request_fifo
 					.fifo_full(fifo_awrequest_full),
 					.fifo_empty(fifo_awrequest_empty)
 	);
+	fifo #(
+		.FIFO_DEPTH(MAX_OUTSTANDING_PER_LANE-1),
+		.FIFO_DATA_SIZE(REQUEST_FIFO_WIDTH)
+	)fifo_wrequest_unit(
+					.clock(clock),
+					.reset_n(reset_n),
+					.write_enable(fifo_write_wrequest_enable),
+					.read_enable(fifo_read_wrequest_enable),
+					.write_data(fifo_wrequest_in),
+					.read_data(fifo_wrequest_out),
+					.fifo_full(fifo_wrequest_full),
+					.fifo_empty(fifo_wrequest_empty)
+	);
+	fifo #(
+		.FIFO_DEPTH(MAX_OUTSTANDING_PER_LANE-1),
+		.FIFO_DATA_SIZE(REQUEST_FIFO_WIDTH)
+	)fifo_awrequest_reserved_unit(
+					.clock(clock),
+					.reset_n(reset_n),
+					.write_enable(fifo_write_awrequest_reserved_enable),
+					.read_enable(fifo_read_awrequest_reserved_enable),
+					.write_data(fifo_awrequest_reserved_in),
+					.read_data(fifo_awrequest_reserved_out),
+					.fifo_full(fifo_awrequest_reserved_full),
+					.fifo_empty(fifo_awrequest_reserved_empty)
+	);
 	/*fifo #(
 		.FIFO_DEPTH(MAX_OUTSTANDING_PER_LANE-1),
 		.FIFO_DATA_SIZE(2)
@@ -389,6 +432,17 @@ assign fifo_arrequest_reserved_empty = 1'b1;
 assign fifo_awrequest_out = '0;
 assign fifo_awrequest_full = 1'b1;
 assign fifo_awrequest_empty = 1'b1;
+
+//wrequest:
+assign fifo_wrequest_out = '0;
+assign fifo_wrequest_full = 1'b1;
+assign fifo_wrequest_empty = 1'b1;
+
+//arrequest_reserved:
+assign fifo_awrequest_reserved_out = '0;
+assign fifo_awrequest_reserved_full = 1'b1;
+assign fifo_awrequest_reserved_empty = 1'b1;
+
 end
 endgenerate
  
@@ -483,8 +537,8 @@ always_ff @(posedge clock or negedge reset_n) begin
 		read_len_not_match<=0;
 		
 		//write state
-		num_aw_accepted <= '0;
-		wdata_beat_counter<='0; 
+		//num_aw_accepted <= '0;
+		//wdata_beat_counter<='0; 
     end
 
 	 else begin
@@ -586,7 +640,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 						//ar_valid = 1 next cycle first request,
 						//if num_ar_burst >1, push from the second request into fifo in state reserve request
 						ar_state<=AR_IDLE;
-						m_axi_arvalid<=1'b1;
+						m_axi_arvalid <= 1'b1;
 						m_axi_araddr <= cpu_cmd_src_addr;
 						m_axi_arsize<=MAX_SIZE;
 						m_axi_arlen<= (cpu_cmd_byte_count+WSTRB_WIDTH-1)/WSTRB_WIDTH-1; 
@@ -594,8 +648,8 @@ always_ff @(posedge clock or negedge reset_n) begin
 						if(num_ar_burst>1) begin
 						
 							m_axi_arlen<= ((((cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr + WSTRB_WIDTH - 1) /WSTRB_WIDTH) -1; 
-							ar_burst_counter <=1;
-							ar_state<=AR_RESERVE_REQUEST;
+							ar_burst_counter <= 1;
+							ar_state <= AR_RESERVE_REQUEST;
 						end
 					end
 
@@ -621,7 +675,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 					src_addr_block_position_temp <= src_addr_block_position;
 					end_araddr_temp <= end_araddr;
 					ar_bursts_per_cmd<=num_ar_burst;
-					ar_burst_counter <=0;					
+					ar_burst_counter <='0;					
 					ar_state<= AR_RESERVE_REQUEST;
 					//push from the first request into fifo
 					if(m_axi_arvalid && !m_axi_arready) begin //if there is a pending request
@@ -679,7 +733,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 				end
 			end
 			else if(!fifo_arrequest_empty) begin
-				if(m_axi_arvalid&&!m_axi_arready) begin
+				if(m_axi_arvalid && !m_axi_arready) begin
 						//hold arvalid, do nothing
 				end	
 				else begin
@@ -696,8 +750,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 			end
 		end
 		
-		AR_WAIT_FIFO_POP: begin //if fifo takes more cycles to return back data, just add counter to count cycles
-			ar_burst_counter<=ar_burst_counter+1;
+		AR_WAIT_FIFO_POP: begin //in this state m_axi_arvalid=1'b0;
 			ar_state<=ar_next_state;			
 			m_axi_arvalid<=1'b1;
 			m_axi_araddr<=fifo_arrequest_out.addr;
@@ -705,8 +758,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 			m_axi_arsize<=fifo_arrequest_out.size;
 			m_axi_arburst<=fifo_arrequest_out.burst;
 			m_axi_arid<=fifo_arrequest_out.id;
-			m_axi_arprot<=fifo_arrequest_out.prot;	
-			if(ar_burst_counter==ar_bursts_per_cmd-1) ar_state<=AR_IDLE;
+			m_axi_arprot<=fifo_arrequest_out.prot;		
 		end
 
 		
@@ -750,7 +802,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 				
 		//endcase
 
-		
+		/*
 		case(w_state) 
 
 		W_IDLE: begin
@@ -811,7 +863,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 		
 		
 		endcase
-		
+		*/
 
 
 	end
