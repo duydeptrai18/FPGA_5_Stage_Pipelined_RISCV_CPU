@@ -7,10 +7,14 @@ module dma #(
 	 parameter  int BASE_ADDRESS    = 0,
 	 parameter  int LAST_ADDRESS	  = 255,
 	
+	
 	 localparam int MAX_SIZE = $clog2(DATA_WIDTH/8),
     localparam int OUTSTANDING_WIDTH = $clog2(MAX_OUTSTANDING_PER_LANE+1),
     localparam int WSTRB_WIDTH     = DATA_WIDTH / 8,
-
+	 localparam int MAX_BEATS_PER_BURST = (DATA_WIDTH<=128) ? 256 : (4096/WSTRB_WIDTH),
+	 localparam int MAX_BYTES_PER_BURST = MAX_BEATS_PER_BURST * WSTRB_WIDTH,
+	 localparam int MAX_BURST_PER_4KB = 4, 
+	 localparam int MAX_BURST_PER_4KB_WIDTH = $clog2(MAX_BURST_PER_4KB+1),
 	 
 	 localparam logic FIFO_REQUEST_EXIST = MAX_OUTSTANDING_PER_LANE>1,
 	 localparam logic [1:0] BURST_FIXED = 2'b00,
@@ -28,7 +32,7 @@ module dma #(
     output logic                   cpu_cmd_ready,
     input  logic [ADDR_WIDTH-1:0]  cpu_cmd_src_addr,
     input  logic [ADDR_WIDTH-1:0]  cpu_cmd_dst_addr,
-    input  logic [9:0]             cpu_cmd_byte_count, // Up to 1023 beats per command
+    input  logic [10:0]             cpu_cmd_byte_count, // Up to 1023 beats per command
 	 output logic 						  cpu_cmd_result_valid,
 	 output logic 						  cpu_cmd_result,
 
@@ -163,20 +167,36 @@ logic [ADDR_WIDTH:0] end_araddr_temp;
 logic [ADDR_WIDTH:0] end_awaddr;
 logic request_out_of_range;
 //logic exceed_max_burst;
-logic [3:0] src_addr_block_position;
-logic [3:0] dst_addr_block_position;
-
+logic [20:0] src_addr_block_position;//divide by 4096 = shift right 12 bits, while the total can be 33 bits
+logic [20:0] end_araddr_block_position;
+logic [20:0] dst_addr_block_position;
+logic [MAX_BURST_PER_4KB_WIDTH-1:0] num_ar_burst_first_block;
+logic [MAX_BURST_PER_4KB_WIDTH-1:0] num_ar_burst_last_block;
+logic [MAX_BURST_PER_4KB_WIDTH-1:0] num_ar_burst_first_block_temp;
+logic [MAX_BURST_PER_4KB_WIDTH-1:0] num_ar_burst_last_block_temp;
+logic [20:0] num_ar_span_over;
+logic [20:0] num_ar_span_over_temp;
 logic [(ADDR_WIDTH-1):0] cpu_cmd_src_addr_temp;
-logic [3:0] src_addr_block_position_temp;
+logic [20:0] src_addr_block_position_temp;
 logic [(MAX_BURST_WIDTH-1):0] ar_bursts_per_cmd;
 
 always_comb begin
-	end_araddr = {1'b0,cpu_cmd_src_addr}+{1'b0,cpu_cmd_byte_count};
-	end_awaddr = {1'b0,cpu_cmd_dst_addr}+{1'b0,cpu_cmd_byte_count};
+	end_araddr = {1'b0,cpu_cmd_src_addr}+cpu_cmd_byte_count - 1'b1;
+	end_awaddr = {1'b0,cpu_cmd_dst_addr}+cpu_cmd_byte_count - 1'b1;
 	src_addr_block_position= cpu_cmd_src_addr/4096; //block 0 means from byte 0 to byte 4095.
-	num_ar_burst= (cpu_cmd_src_addr+cpu_cmd_byte_count)/4096 - (cpu_cmd_src_addr/4096) + 1;
-	dst_addr_block_position= cpu_cmd_dst_addr/4096; //block 0 means from byte 0 to byte 4095.
-	num_aw_burst=(cpu_cmd_dst_addr+cpu_cmd_byte_count)/4096 - (cpu_cmd_dst_addr/4096) + 1;
+	end_araddr_block_position= ({1'b0, cpu_cmd_src_addr}+cpu_cmd_byte_count-1)/4096; //block 0 means from byte 0 to byte 4095.
+	
+	num_ar_span_over = end_araddr_block_position - src_addr_block_position;
+	num_ar_burst_first_block =(4096*(1+src_addr_block_position) - cpu_cmd_src_addr + MAX_BYTES_PER_BURST-1)/MAX_BYTES_PER_BURST;
+	num_ar_burst_last_block=(end_araddr - 4096*end_araddr_block_position + MAX_BYTES_PER_BURST - 1 )/MAX_BYTES_PER_BURST;
+	if(num_ar_span_over == 0)//same 4kb block  
+		num_ar_burst = (cpu_cmd_byte_count+MAX_BYTES_PER_BURST-1)/MAX_BYTES_PER_BURST; //round up
+	else if(num_ar_span_over > 0)	
+		num_ar_burst = MAX_BURST_PER_4KB*(num_ar_span_over-1) + num_ar_burst_first_block + num_ar_burst_last_block;
+	
+	
+	dst_addr_block_position = cpu_cmd_dst_addr/4096; //block 0 means from byte 0 to byte 4095.
+	num_aw_burst = (cpu_cmd_dst_addr+cpu_cmd_byte_count)/4096 - (cpu_cmd_dst_addr/4096) + 1;
 	
 	request_out_of_range = cpu_cmd_src_addr<BASE_ADDRESS || cpu_cmd_src_addr>LAST_ADDRESS || cpu_cmd_dst_addr<BASE_ADDRESS || cpu_cmd_dst_addr>LAST_ADDRESS || end_araddr>LAST_ADDRESS || end_awaddr>LAST_ADDRESS;
 	//exceed_max_burst = num_ar_burst>MAX_OUTSTANDING_PER_LANE || num_aw_burst>MAX_OUTSTANDING_PER_LANE;
@@ -225,12 +245,12 @@ if(FIFO_REQUEST_EXIST) begin
 	if(ar_burst_counter == 0) begin
 		if(ar_bursts_per_cmd == 1) 	fifo_arrequest_in = '{ 
 		addr:cpu_cmd_src_addr_temp,
-		len: (cpu_cmd_byte_count/WSTRB_WIDTH)-1,
+		len: (cpu_cmd_byte_count/WSTRB_WIDTH)-1'b1,
 		size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
-		};
+		}; 
 		else if(ar_bursts_per_cmd > 1)	fifo_arrequest_in = '{ 
 		addr:cpu_cmd_src_addr_temp,
-		len: ((((cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr) /WSTRB_WIDTH) -1,
+		len: ((((cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr) /WSTRB_WIDTH) -1'b1,
 		size:MAX_SIZE , burst:BURST_INCR , id:'0 , prot:3'b010 
 		};
 	end
@@ -542,6 +562,10 @@ always_ff @(posedge clock or negedge reset_n) begin
 		ar_bursts_per_cmd<='0;	
 		ar_burst_counter <='0;
 		num_ar_accepted<='0;
+		
+		num_ar_burst_first_block_temp<='0;
+		num_ar_burst_last_block_temp<='0;
+		num_ar_span_over_temp<='0;
 
 
     end
@@ -615,7 +639,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 					m_axi_arvalid<=1'b1;
 					m_axi_araddr <= cpu_cmd_src_addr;
 					m_axi_arsize<=MAX_SIZE;
-					m_axi_arlen<= (cpu_cmd_byte_count+WSTRB_WIDTH-1)/WSTRB_WIDTH-1;	
+					m_axi_arlen<= (cpu_cmd_byte_count+WSTRB_WIDTH-1)/WSTRB_WIDTH - 1;	
 
 				end
 				
@@ -632,6 +656,9 @@ always_ff @(posedge clock or negedge reset_n) begin
 					src_addr_block_position_temp <= src_addr_block_position;
 					end_araddr_temp <= end_araddr;
 					ar_bursts_per_cmd<=num_ar_burst;	
+					num_ar_burst_first_block_temp<=num_ar_burst_first_block;
+					num_ar_burst_last_block_temp<=num_ar_burst_last_block;
+					num_ar_span_over_temp<=num_ar_span_over;
 					if(m_axi_arvalid && !m_axi_arready) begin
 							
 							//keep the arvalid = 1, the old request data
@@ -679,6 +706,9 @@ always_ff @(posedge clock or negedge reset_n) begin
 					src_addr_block_position_temp <= src_addr_block_position;
 					end_araddr_temp <= end_araddr;
 					ar_bursts_per_cmd<=num_ar_burst;
+					num_ar_burst_first_block_temp<=num_ar_burst_first_block;
+					num_ar_burst_last_block_temp<=num_ar_burst_last_block;
+					num_ar_span_over_temp<=num_ar_span_over;
 					ar_burst_counter <='0;					
 					ar_state<= AR_RESERVE_REQUEST;
 					//push from the first request into fifo

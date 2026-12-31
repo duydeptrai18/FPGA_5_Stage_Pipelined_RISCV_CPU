@@ -4,8 +4,8 @@ localparam  int DATA_WIDTH      = 32;
 localparam  int ID_WIDTH        = 3;
 localparam  int MAX_OUTSTANDING_PER_LANE = 5;
 localparam  int FIFO_DEPTH      = 16;
-localparam  int BASE_ADDRESS    = 4096-127;
-localparam  int LAST_ADDRESS	  = 4096+127;
+localparam  int BASE_ADDRESS    = 4096-2*1024;
+localparam  int LAST_ADDRESS	  = 4096+2*1024;
 localparam int FIFO_WIDTH = $clog2(FIFO_DEPTH);
 
 localparam int OUTSTANDING_WIDTH = $clog2(MAX_OUTSTANDING_PER_LANE+1);
@@ -31,7 +31,7 @@ logic                  cpu_cmd_valid;
 logic                  cpu_cmd_ready;
 logic [ADDR_WIDTH-1:0]  cpu_cmd_src_addr;
 logic [ADDR_WIDTH-1:0]  cpu_cmd_dst_addr;
-logic [9:0]            cpu_cmd_byte_count;
+logic [10:0]            cpu_cmd_byte_count;
 logic                  cpu_cmd_result_valid;
 logic                  cpu_cmd_result;
 
@@ -157,7 +157,8 @@ ar_request_t ar_request_queue[$];
 ar_request_t current_ar, past_ar;
 
 initial begin
-#1000;
+#100000;
+$display("%0d dma_tb TESTS FAILED", errors);
 $fatal(1,"Timed out");
 end
 
@@ -170,7 +171,7 @@ end
 task cpu_read_request_dma(
     input  logic                   test_cpu_cmd_valid,
     input  logic [ADDR_WIDTH-1:0]  test_cpu_cmd_src_addr,
-    input  logic [9:0]             test_cpu_cmd_byte_count
+    input  logic [10:0]             test_cpu_cmd_byte_count
 	
 );
 	@(negedge clock);
@@ -333,7 +334,7 @@ cpu_read_request_dma(1'b1, 32'd4009, 10'd4);
 cpu_read_request_dma(1'b1, 32'd4017, 10'd4);
 */
 //3. 1 ar request that spans across the 4KB region: PASSED
-cpu_read_request_dma(1'b1, 32'd4092, 10'd8);
+cpu_read_request_dma(1'b1, 32'd3068, 11'd1032);
 
 
 wait(dma_dut.read_outs_counter==0);
