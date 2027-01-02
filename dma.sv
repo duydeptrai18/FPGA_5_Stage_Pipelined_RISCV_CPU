@@ -169,6 +169,8 @@ logic request_out_of_range;
 //logic exceed_max_burst;
 logic [20:0] src_addr_block_position;//divide by 4096 = shift right 12 bits, while the total can be 33 bits
 logic [20:0] end_araddr_block_position;
+logic [20:0] src_addr_block_position_temp;//divide by 4096 = shift right 12 bits, while the total can be 33 bits
+logic [20:0] end_araddr_block_position_temp;
 logic [20:0] dst_addr_block_position;
 logic [MAX_BURST_PER_4KB_WIDTH-1:0] num_ar_burst_first_block;
 logic [MAX_BURST_PER_4KB_WIDTH-1:0] num_ar_burst_last_block;
@@ -177,7 +179,6 @@ logic [MAX_BURST_PER_4KB_WIDTH-1:0] num_ar_burst_last_block_temp;
 logic [20:0] num_ar_span_over;
 logic [20:0] num_ar_span_over_temp;
 logic [(ADDR_WIDTH-1):0] cpu_cmd_src_addr_temp;
-logic [20:0] src_addr_block_position_temp;
 logic [(MAX_BURST_WIDTH-1):0] ar_bursts_per_cmd;
 
 always_comb begin
@@ -558,11 +559,11 @@ always_ff @(posedge clock or negedge reset_n) begin
 		//temp variables when reserving ar request
 		cpu_cmd_src_addr_temp <= '0;
 		src_addr_block_position_temp <= '0;
+		end_araddr_block_position_temp <='0;
 		end_araddr_temp <= '0;
 		ar_bursts_per_cmd<='0;	
 		ar_burst_counter <='0;
-		num_ar_accepted<='0;
-		
+		num_ar_accepted<='0;	
 		num_ar_burst_first_block_temp<='0;
 		num_ar_burst_last_block_temp<='0;
 		num_ar_span_over_temp<='0;
@@ -654,6 +655,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 				if(cpu_cmd_valid && cpu_cmd_ready) begin //if cpu request comes this cycle
 					cpu_cmd_src_addr_temp <= cpu_cmd_src_addr;
 					src_addr_block_position_temp <= src_addr_block_position;
+					end_araddr_block_position_temp<=end_araddr_block_position;
 					end_araddr_temp <= end_araddr;
 					ar_bursts_per_cmd<=num_ar_burst;	
 					num_ar_burst_first_block_temp<=num_ar_burst_first_block;
@@ -674,13 +676,20 @@ always_ff @(posedge clock or negedge reset_n) begin
 						m_axi_arvalid <= 1'b1;
 						m_axi_araddr <= cpu_cmd_src_addr;
 						m_axi_arsize<=MAX_SIZE;
-						m_axi_arlen<= (cpu_cmd_byte_count+WSTRB_WIDTH-1)/WSTRB_WIDTH-1; 
+						m_axi_arlen<= (cpu_cmd_byte_count+WSTRB_WIDTH-1)/WSTRB_WIDTH - 1; 
 
-						if(num_ar_burst>1) begin
-						
-							m_axi_arlen<= ((((cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr + WSTRB_WIDTH - 1) /WSTRB_WIDTH) -1; 
+						if(num_ar_burst_first_block>1) begin
+							m_axi_arlen<= MAX_BEATS_PER_BURST - 1; 
 							ar_burst_counter <= 1;
 							ar_state <= AR_RESERVE_REQUEST;
+						end
+						else begin //if(num_ar_burst_first_block==1)
+							if(num_ar_span_over > 0) begin
+								m_axi_arlen<= ((4096*(src_addr_block_position+1) - cpu_cmd_src_addr + WSTRB_WIDTH - 1) /WSTRB_WIDTH) -1;
+								ar_burst_counter <= 1;
+								num_ar_span_over_counter<= num_ar_span_over_counter + 1;
+								ar_state <= AR_RESERVE_REQUEST;							
+							end
 						end
 					end
 
@@ -703,9 +712,11 @@ always_ff @(posedge clock or negedge reset_n) begin
 			else if(!fifo_arrequest_empty) begin
 
 				if(cpu_cmd_valid && cpu_cmd_ready) begin //if cpu request comes this cycle
+					cpu_cmd_src_addr_temp <= cpu_cmd_src_addr;
 					src_addr_block_position_temp <= src_addr_block_position;
+					end_araddr_block_position_temp<=end_araddr_block_position;
 					end_araddr_temp <= end_araddr;
-					ar_bursts_per_cmd<=num_ar_burst;
+					ar_bursts_per_cmd<=num_ar_burst;	
 					num_ar_burst_first_block_temp<=num_ar_burst_first_block;
 					num_ar_burst_last_block_temp<=num_ar_burst_last_block;
 					num_ar_span_over_temp<=num_ar_span_over;
@@ -751,7 +762,43 @@ always_ff @(posedge clock or negedge reset_n) begin
 				else begin
 					m_axi_arvalid<=1'b1;
 					m_axi_arsize<=MAX_SIZE;
+					
+					if(num_ar_span_over_temp > 0) begin //if it spans across at least 1 4kb block
+						if(num_ar_span_over_counter == 0) begin //if it is the first block
+							m_axi_araddr <= cpu_cmd_src_addr_temp + MAX_BYTES_PER_BURST*ar_burst_counter;
+							if(ar_burst_counter < num_ar_burst_first_block_temp - 1)
+								m_axi_arlen<= MAX_BEATS_PER_BURST - 1;
+							else if(ar_burst_counter == num_ar_burst_first_block_temp - 1) begin
+								m_axi_arlen<= ((4096*(src_addr_block_position_temp+1) - cpu_cmd_src_addr + WSTRB_WIDTH - 1) /WSTRB_WIDTH) -1;
+								num_ar_span_over_counter<=num_ar_span_over_counter+1;
+							end
+						end
+						else if(num_ar_span_over_counter == num_ar_span_over_temp) begin //if it is the last block
+							m_axi_araddr <= 4096*(end_araddr_block_position_temp) + MAX_BYTES_PER_BURST*ar_burst_small_block_counter;
+							ar_burst_small_block_counter<=ar_burst_small_block_counter+1;
+							if(ar_burst_counter < num_ar_burst_last_block_temp - 1)
+								m_axi_arlen<= MAX_BEATS_PER_BURST - 1;
+							else if(ar_burst_counter == num_ar_burst_last_block_temp - 1) begin
+								//m_axi_arlen<= ((4096*(src_addr_block_position_temp+1) - cpu_cmd_src_addr + WSTRB_WIDTH - 1) /WSTRB_WIDTH) -1;
+								num_ar_span_over_counter<='0;
+								ar_burst_small_block_counter<='0;
+							end
+						end
+						else begin //if it is the in between block
+							m_axi_araddr <= 4096*(src_addr_block_position_temp+num_ar_span_over_counter) + MAX_BYTES_PER_BURST*ar_burst_small_block_counter;
+							m_axi_arlen<= MAX_BEATS_PER_BURST - 1;
+							ar_burst_small_block_counter<=ar_burst_small_block_counter+1;
+							if(ar_burst_small_block_counter == MAX_BURST_PER_4KB - 1) begin
+								num_ar_span_over_counter<=num_ar_span_over_counter+1;
+								ar_burst_small_block_counter<='0;
+							end
+						end
+					end
+					else begin
+					
+					end
 
+					
 					if(ar_burst_counter==0)begin
 						if(ar_bursts_per_cmd==1)  m_axi_arlen<=(cpu_cmd_byte_count+WSTRB_WIDTH-1)/WSTRB_WIDTH-1;
 						else if(ar_bursts_per_cmd>1) m_axi_arlen<= ((((cpu_cmd_src_addr/4096)+1)*4096 - cpu_cmd_src_addr + WSTRB_WIDTH - 1) /WSTRB_WIDTH) -1; 
@@ -770,9 +817,7 @@ always_ff @(posedge clock or negedge reset_n) begin
 						//hold arvalid, do nothing
 				end	
 				else begin
-					if(m_axi_arvalid && m_axi_arready) begin 
-						m_axi_arvalid<=1'b0;
-					end
+					m_axi_arvalid <= 1'b0;
 					ar_state <= AR_WAIT_FIFO_POP;
 					ar_next_state<=AR_RESERVE_REQUEST;
 				end							
